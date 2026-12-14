@@ -1,9 +1,10 @@
 import { Cause, Effect, Schema } from "effect";
-import type { Api, BackgroundContext } from "../kernel/extension-api.ts";
-import { on } from "@comms/storage/dialect";
+import type { Api, BackgroundContext } from "../../packages/server/src/kernel/extension-api.ts";
+import { on } from "../../packages/storage/src/dialect.ts";
 import { SqlClient } from "effect/unstable/sql";
 
-/** The event log remains authoritative; this removable extension provides a reading view. */
+/** Mirrors warnings, errors and enrollment, lock and generation events into a `system` topic. The event log
+ * remains authoritative; this is a reading view, not an audit archive. */
 export default function system(api: Api) {
 	return Effect.gen(function* () {
 		const sql = yield* SqlClient.SqlClient;

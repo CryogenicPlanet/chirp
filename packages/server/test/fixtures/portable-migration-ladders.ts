@@ -11,7 +11,7 @@ import { BootChannel } from "../../src/kernel/boot-channel.ts";
 import { makeExtensionMigrate } from "../../src/kernel/extension-migrations.ts";
 import { migrate } from "../../src/kernel/migrations.ts";
 import rollcall from "../../src/ext/rollcall.ts";
-import system from "../../src/ext/system.ts";
+import system from "../../../../examples/extensions/system.ts";
 import subscriptions from "../../src/ext/subscriptions/index.ts";
 import type { Api } from "../../src/kernel/extension-api.ts";
 
