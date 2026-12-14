@@ -78,7 +78,7 @@ export const pageDocument = (
 		options.rawHref || options.raw
 			? `<a href="${escapeHtml(options.rawHref ?? `${pageHref(options.raw ?? "", mount)}?raw=1`)}">raw</a>`
 			: "";
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f7f5f0"><link rel="icon" type="image/svg+xml" href="${favicon}"><title>${escapeHtml(options.title ?? (name || "Pages"))}</title>
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f7f5f0"><link rel="icon" type="image/svg+xml" href="${favicon}"><title>${escapeHtml(options.title ?? (name || "Artifacts"))}</title>
 ${options.assets ?? ""}<style>${pageStyle}</style></head><body><div class="wrap"><nav><span>${pageCrumbs(name, mount)}</span>${options.chrome?.search ? `<span>${options.chrome.search}${raw}</span>` : raw}</nav><article class="markdown-body">${body}</article></div>${options.chrome?.scripts ?? ""}</body></html>`;
 };
 

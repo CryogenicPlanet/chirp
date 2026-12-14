@@ -109,6 +109,9 @@ function TopicCard({ path, ...props }: Parameters<typeof Link>[0] & { readonly p
 	return <Link {...props} {...intent} />;
 }
 
+/** Topics named `internal` or `internal-…`, `internal_…`, `internal.…` hold machinery, not work: listed last and greyed. */
+const internalTopic = (name: string): boolean => /^internal(?:$|[-_.])/.test(name);
+
 function TopicNav({
 	path,
 	topics,
@@ -134,18 +137,21 @@ function TopicNav({
 			<div className="mx-2.5 mt-6 mb-1 text-[12.5px] font-medium text-slate">Topics</div>
 			{topics.map((item) => {
 				const active = path === item.path || (path !== null && path.startsWith(`${item.path}/`));
+				const internal = internalTopic(item.name);
 				return (
 					<NavLink
 						href={topicHref(item.path)}
 						key={item.path}
 						active={active}
 						onIntent={() => prefetch(item.path)}
-						className={cn(item.unread > 0 && !active && "font-semibold text-ink")}
+						className={cn(
+							internal ? !active && "text-slate/70" : item.unread > 0 && !active && "font-semibold text-ink",
+						)}
 					>
 						<Hash />
 						<span className="min-w-0 truncate">{item.name}</span>
 						{item.archived_at !== null && <span className="text-[12px] font-normal text-slate">archived</span>}
-						{item.unread > 0 && (
+						{item.unread > 0 && !internal && (
 							<Badge variant="count" className="ml-auto" title={`${item.unread} unread messages`}>
 								{item.unread > 99 ? "99+" : item.unread}
 							</Badge>
@@ -364,9 +370,12 @@ function Board({
 			: undefined
 		: undefined;
 	const status = path && typeof view?.meta.status === "string" ? view.meta.status : undefined;
-	// Alphabetical, so the sidebar never reshuffles under the pointer when a message arrives.
+	// Alphabetical, internal topics last, so the sidebar never reshuffles under the pointer when a message arrives.
 	const sidebarTopics = useMemo(
-		() => [...(root?.subtopics ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+		() =>
+			[...(root?.subtopics ?? [])].sort(
+				(a, b) => Number(internalTopic(a.name)) - Number(internalTopic(b.name)) || a.name.localeCompare(b.name),
+			),
 		[root],
 	);
 	const topicPaths = useMemo(
@@ -597,8 +606,8 @@ function Board({
 											</section>
 										)}
 										{path === "" && !searching && !searchPage && view.pages.length > 0 && (
-											<section className="mb-6 flex flex-wrap items-center gap-1.5" aria-label="Pages">
-												<span className="mr-1 text-[12.5px] font-medium text-slate">Pages</span>
+											<section className="mb-6 flex flex-wrap items-center gap-1.5" aria-label="Artifacts">
+												<span className="mr-1 text-[12.5px] font-medium text-slate">Artifacts</span>
 												{view.pages.map((file) => (
 													<a
 														key={file}

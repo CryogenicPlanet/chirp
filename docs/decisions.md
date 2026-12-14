@@ -193,3 +193,9 @@ _Superseded 2026-10-25._
 ## 2026-11-02 — MCP by default
 
 > make the mcp extension enabled by default
+
+## 2026-12-14 — Internal topics and the name for pages
+
+> yeah maybe something like this is a default channel would be good, i think internal prefix can also make sense
+
+> btw the pages thing does sound weird, might be better to make just call them artifacts?

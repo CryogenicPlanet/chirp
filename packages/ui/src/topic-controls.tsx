@@ -235,8 +235,8 @@ function SettingsBody({ path, meta, archived, parentArchived = false, onSaved }:
 				</form>
 				<div className="mt-6 border-t border-rule">
 					<Row
-						label="Public pages"
-						description="Anyone with a link can read the pages in this topic’s folder, without signing in. Messages and subtopic pages stay private."
+						label="Public artifacts"
+						description="Anyone with a link can read the artifacts in this topic’s folder, without signing in. Messages and subtopic artifacts stay private."
 						htmlFor={`${id}-public`}
 						descriptionId={`${id}-public-hint`}
 					>
@@ -248,7 +248,7 @@ function SettingsBody({ path, meta, archived, parentArchived = false, onSaved }:
 							onChange={(checked) =>
 								mutate(
 									{ meta: withField("public", checked) },
-									checked ? "Pages are public" : "Pages are private",
+									checked ? "Artifacts are public" : "Artifacts are private",
 									"other",
 								)
 							}
