@@ -43,7 +43,7 @@ Use `ctx.log.set({ topic, message_id, lock_state })` to annotate the app handler
 
 Effect Logger string messages become best-effort `log` events and sanitized NDJSON on stderr. Prefer a short description with a nonsecret identifier. Structured objects and causes are omitted from exported messages; a failure flag records whether a cause was present. Common credential assignments, bearer values and 64-digit hex strings are redacted, but arbitrary secrets in prose cannot be recognized reliably. Never log credentials.
 
-The [optional event exporter](../pages/docs/tooling/README.md) shows how to consume application events as NDJSON. Nothing is exported off-machine by default. Boot has no Prometheus registry or scrape endpoint; metrics presentation belongs in editable tooling. Current recovery traffic state is available at authenticated `/_boot/status`.
+The [optional event exporter](../pages/docs/tooling.md) shows how to consume application events as NDJSON. Nothing is exported off-machine by default. Boot has no Prometheus registry or scrape endpoint; metrics presentation belongs in editable tooling. Current recovery traffic state is available at authenticated `/_boot/status`.
 
 ## Implementation notes
 

@@ -1,8 +1,8 @@
-import { failure } from "../../../src/conversation-request.ts";
+import { failure } from "../../src/conversation-request.ts";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/unstable/httpapi";
-import type { Api } from "../../../src/kernel/extension-api.ts";
+import type { Api } from "../../src/kernel/extension-api.ts";
 
 const endpoint = HttpApiEndpoint.get("drain", "/api/evlog", {
 	query: Schema.Struct({

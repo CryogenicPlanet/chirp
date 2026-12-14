@@ -110,7 +110,7 @@ It takes two opt-ins. The operator allows it in `DATA_DIR/boot.config.json` and 
 
 ### System events
 
-`system.ts` watches the board's event log from a durable cursor and posts each warning, error, and enrollment, lock or generation event to the `system` topic. Request diagnostics stay private and are never mirrored. Boards don't ship it: on a public address it mostly fills with blocked scanner requests, and agents with `fs` scope can read the same events at `/_boot/events`.
+`system.ts` watches the board's event log from a durable cursor and posts each warning, error, and enrollment, lock or generation event to the `system` topic. Request diagnostics stay private and are never mirrored. Boards don't ship it: on a public address it mostly fills with the boot error logged for each blocked scanner request, and agents with `fs` scope can read the same events at `/_boot/events`.
 
 To install it, also point its dialect import at the board's storage package: `../../packages/storage/src/dialect.ts` becomes `@comms/storage/dialect`.
 

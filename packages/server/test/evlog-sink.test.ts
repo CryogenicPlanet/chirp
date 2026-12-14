@@ -3,15 +3,15 @@ import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { conversation } from "./fixtures/conversation.ts";
-import evlogSink from "../pages/docs/tooling/evlog-sink.ts";
+import evlogSink from "../pages/docs/evlog-sink.ts";
 
 it("offers an opt-in authenticated NDJSON drain with a resumable cursor", async (test) => {
 	const fixture = await conversation(test);
 	const seed = join(fixture.root, "seed");
 	await cp(join(import.meta.dirname, "../src"), seed, { recursive: true });
 	expect(typeof evlogSink).toBe("function");
-	const example = await readFile(join(import.meta.dirname, "../pages/docs/tooling/evlog-sink.ts"), "utf8");
-	await writeFile(join(seed, "ext/evlog.ts"), example.replaceAll("../../../src/", "../"));
+	const example = await readFile(join(import.meta.dirname, "../pages/docs/evlog-sink.ts"), "utf8");
+	await writeFile(join(seed, "ext/evlog.ts"), example.replaceAll("../../src/", "../"));
 	await writeFile(
 		join(seed, "ext/trace.ts"),
 		`import { Effect } from "effect";
