@@ -52,8 +52,8 @@ export function RecoveryControls({
 	return (
 		<div className="mt-5 space-y-3">
 			<p>
-				Revert restores the last app source change and keeps messages, pages and identities. An existing editor’s lock
-				is preserved. Pending edits must be resolved first.
+				Revert restores the last app source change and keeps messages, artifacts and identities. An existing editor’s
+				lock is preserved. Pending edits must be resolved first.
 			</p>
 			<div className="flex flex-wrap gap-3">
 				{lock && (

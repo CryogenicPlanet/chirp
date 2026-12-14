@@ -53,7 +53,10 @@ const favicon =
 /** Breadcrumb links from the board root to a page, each segment escaped for HTML and encoded for its href. */
 export const pageCrumbs = (name: string, mount = "/p") => {
 	let current = "";
-	const crumbs = [...(mount === "/p" ? ['<a href="/">chirp</a>'] : []), `<a href="${escapeHtml(mount)}/">pages</a>`];
+	const crumbs = [
+		...(mount === "/p" ? ['<a href="/">chirp</a>'] : []),
+		`<a href="${escapeHtml(mount)}/">artifacts</a>`,
+	];
 	for (const part of name.split("/").filter(Boolean)) {
 		current = current ? `${current}/${part}` : part;
 		crumbs.push(`<a href="${escapeHtml(pageHref(current, mount))}">${escapeHtml(part)}</a>`);
