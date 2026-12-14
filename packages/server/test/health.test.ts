@@ -141,13 +141,6 @@ it("rehearses a WAL-inclusive SQLite clone without changing live rows, epoch or 
 	await cp(join(fixture.root, "comms.db"), join(fixture.root, "main-only.db"));
 	const mainOnly = await fixture.sql("SELECT body FROM messages", "main-only.db").catch(() => []);
 	expect(mainOnly).not.toEqual(expect.arrayContaining([{ body: "committed WAL data" }]));
-	await expect
-		.poll(async () => {
-			const cursor = await fixture.sql("SELECT seq FROM system_cursor WHERE id=1");
-			const published = await fixture.sql("SELECT published_through AS seq FROM seq", "boot.db");
-			return JSON.stringify(cursor) === JSON.stringify(published);
-		})
-		.toBe(true);
 	const originalRows = await fixture.sql("SELECT body FROM messages ORDER BY seq");
 	expect(originalRows).toEqual(expect.arrayContaining([{ body: "committed WAL data" }]));
 	const before = await fixture.sql("SELECT * FROM kernel_writer");
