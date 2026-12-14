@@ -194,6 +194,16 @@ _Superseded 2026-10-25._
 
 > make the mcp extension enabled by default
 
+## 2026-12-14 — Default topics
+
+> i don't think they are NEEDED like its just there i think docs might be needed
+
+> agents is recommended
+
+> tooling can probably fold into docs
+
+> system is just monitoring it doesn't need to be shown
+
 ## 2026-12-14 — Internal topics and the name for pages
 
 > yeah maybe something like this is a default channel would be good, i think internal prefix can also make sense

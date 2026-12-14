@@ -19,14 +19,10 @@ it("captures acknowledged WAL data without changing live ownership and does not 
 	const owner = await fixture.status(app.url, cookie);
 	const epoch = await fixture.sql("SELECT * FROM kernel_writer");
 	const messages = await fixture.sql("SELECT seq,body FROM messages WHERE topic!='system' ORDER BY seq");
-	// Backup includes every pre-capture row, including the resumable system view.
-	await expect
-		.poll(() => fixture.sql("SELECT 1 present FROM messages WHERE topic='system' LIMIT 1"))
-		.toEqual([{ present: 1 }]);
+	// Backup includes every pre-capture row.
 	const allMessages = Schema.decodeUnknownSync(
 		Schema.Array(Schema.Struct({ id: Schema.String, seq: Schema.Int, body: Schema.String, topic: Schema.String })),
 	)(await fixture.sql("SELECT id,seq,body,topic FROM messages ORDER BY seq"));
-	expect(allMessages.some((row) => row.topic === "system")).toBe(true);
 	const through = Math.max(...allMessages.map((row) => row.seq));
 
 	await cp(join(fixture.root, "comms.db"), join(fixture.root, "main-only.db"));

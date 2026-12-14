@@ -73,7 +73,6 @@ export default api=>{
 		"rollcall.ts",
 		"standup.ts",
 		"subscriptions",
-		"system.ts",
 		"zz-package",
 	]);
 	expect(statuses).toContainEqual(

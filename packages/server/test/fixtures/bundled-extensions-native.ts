@@ -11,7 +11,7 @@ import { assertNoPendingMigration } from "../../src/kernel/migration-intent.ts";
 import type { Api, BackgroundContext, RequestContext } from "../../src/kernel/extension-api.ts";
 import { work, type Work } from "../../src/kernel/extension-work.ts";
 import subscriptions from "../../src/ext/subscriptions/index.ts";
-import system from "../../src/ext/system.ts";
+import system from "../../../../examples/extensions/system.ts";
 import mcp from "../../src/ext/mcp/index.ts";
 import { makeStore } from "../../src/ext/subscriptions/store.ts";
 import { SubscriptionError, type Input } from "../../src/ext/subscriptions/contract.ts";

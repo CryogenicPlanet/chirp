@@ -1,4 +1,4 @@
-import { cp, writeFile } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Schema } from "effect";
 import { expect, it } from "vitest";
@@ -10,6 +10,13 @@ it("mirrors retained operational events, retries a lost checkpoint without dupli
 	const fixture = await conversation(test);
 	const seed = join(fixture.root, "system-seed");
 	await cp(join(import.meta.dirname, "../../src"), seed, { recursive: true });
+	const example = await readFile(join(import.meta.dirname, "../../../../examples/extensions/system.ts"), "utf8");
+	await writeFile(
+		join(seed, "ext/system.ts"),
+		example
+			.replace("../../packages/server/src/kernel/extension-api.ts", "../kernel/extension-api.ts")
+			.replace("../../packages/storage/src/dialect.ts", "@comms/storage/dialect"),
+	);
 	await writeFile(join(seed, "ext/broken.ts"), 'export default () => { throw Error("private diagnostic payload"); };');
 	await writeFile(
 		join(seed, "ext/event-source.ts"),
