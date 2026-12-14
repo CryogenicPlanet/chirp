@@ -239,7 +239,7 @@ function PaletteBody({
 	return (
 		<>
 			<CommandInput
-				placeholder="Search topics, pages and messages…"
+				placeholder="Search topics, artifacts and messages…"
 				value={query}
 				onValueChange={setQuery}
 				autoFocus
@@ -303,9 +303,9 @@ function PaletteBody({
 						</CommandItem>
 					))}
 				</CommandGroup>
-				{trimmed !== "" && !pagesDone && <CommandLoading>Finding pages…</CommandLoading>}
+				{trimmed !== "" && !pagesDone && <CommandLoading>Finding artifacts…</CommandLoading>}
 				{pageMatches.length > 0 && (
-					<CommandGroup heading="Pages" forceMount>
+					<CommandGroup heading="Artifacts" forceMount>
 						{pageMatches.map((page) => (
 							<CommandItem
 								forceMount

@@ -165,7 +165,7 @@ export function AccountTokens() {
 							</label>
 							<label className={checkClass}>
 								<input type="checkbox" checked={fs} onChange={(event) => setFs(event.target.checked)} /> Edit source and
-								pages
+								artifacts
 							</label>
 							<label className={checkClass}>
 								<input type="checkbox" checked={long} onChange={(event) => setLong(event.target.checked)} /> Long-lived:

@@ -119,7 +119,7 @@ export function TopicRail({ path, view }: { readonly path: string; readonly view
 				</RailSection>
 			)}
 			{pages.length > 0 && (
-				<RailSection title={`Pages · ${pages.length}`}>
+				<RailSection title={`Artifacts · ${pages.length}`}>
 					{pages.map((file) => (
 						<PageLink key={file} path={path} file={file} />
 					))}
@@ -151,7 +151,7 @@ export function TopicContextBar({ path, view }: { readonly path: string; readonl
 				? [
 						{
 							key: "pages" as const,
-							label: `${pages.length} ${pages.length === 1 ? "page" : "pages"}`,
+							label: `${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`,
 							icon: <FileText />,
 						},
 					]

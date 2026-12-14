@@ -82,7 +82,7 @@ export const servePage = (
 						return HttpServerResponse.text(
 							pageDocument(
 								display(name),
-								`<h1>${escapeHtml(display(name) || "Pages")}</h1><ul class="listing">${entries.map((entry) => `<li><a href="${escapeHtml(pageHref(display(name ? `${name}/${entry.name}` : entry.name), options.mount))}${entry.directory ? "/" : ""}">${escapeHtml(entry.name)}${entry.directory ? "/" : ""}</a></li>`).join("")}</ul>`,
+								`<h1>${escapeHtml(display(name) || "Artifacts")}</h1><ul class="listing">${entries.map((entry) => `<li><a href="${escapeHtml(pageHref(display(name ? `${name}/${entry.name}` : entry.name), options.mount))}${entry.directory ? "/" : ""}">${escapeHtml(entry.name)}${entry.directory ? "/" : ""}</a></li>`).join("")}</ul>`,
 								{ mount: options.mount },
 							),
 							{ contentType: "text/html; charset=utf-8", headers: pageHeaders },
