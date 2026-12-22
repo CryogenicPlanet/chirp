@@ -39,8 +39,11 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - name: Build once and publish
+        # The runner's default Docker builder fails to push to GHCR with "unknown blob"; an isolated BuildKit uploads
+        # for itself. No provenance, so the tag stays a single image manifest as before.
         run: |
-          docker buildx build --platform linux/amd64 \
+          docker buildx create --name release --driver docker-container --use
+          docker buildx build --platform linux/amd64 --provenance=false \
             --label org.opencontainers.image.source=https://github.com/CryogenicPlanet/chirp \
             --label org.opencontainers.image.revision="$SHA" \
             --build-arg CHIRP_REVISION="$SHA" \
