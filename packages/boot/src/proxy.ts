@@ -398,13 +398,15 @@ export const publicRoute = Effect.gen(function* () {
 	if (request.headers[serviceWorkerHeader] !== undefined) return serviceWorkerRefused();
 	const path = new URL(request.url, "http://localhost").pathname;
 	// Reserve the child control namespace before any public or authenticated admission.
-	const controlPath = yield* Effect.try(() => {
-		const incomingPath = request.url.startsWith("/") ? new URL(`http://localhost${request.url}`).pathname : path;
-		return new URL(`http://localhost${decodeURIComponent(incomingPath).replaceAll("\\", "/").replace(/\/+/g, "/")}`)
-			.pathname;
-	}).pipe(Effect.orElseSucceed(() => null));
-	if (controlPath === null) return HttpServerResponse.empty({ status: 400 });
-	if (controlPath === "/_kernel" || controlPath.startsWith("/_kernel/"))
+	// A target such as //h/_kernel reads differently as sent and as routed, where h is a host; neither may name it.
+	const controlPaths = yield* Effect.try(() =>
+		[request.url.startsWith("/") ? new URL(`http://localhost${request.url}`).pathname : path, path].map(
+			(candidate) =>
+				new URL(`http://localhost${decodeURIComponent(candidate).replaceAll("\\", "/").replace(/\/+/g, "/")}`).pathname,
+		),
+	).pipe(Effect.orElseSucceed(() => null));
+	if (controlPaths === null) return HttpServerResponse.empty({ status: 400 });
+	if (controlPaths.some((candidate) => candidate === "/_kernel" || candidate.startsWith("/_kernel/")))
 		return HttpServerResponse.empty({ status: 403 });
 	if (path === "/health" && (request.method === "GET" || request.method === "HEAD")) {
 		return HttpServerResponse.jsonUnsafe({ status: "ok", revision: yield* buildRevision });
