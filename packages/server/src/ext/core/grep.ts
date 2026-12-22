@@ -5,7 +5,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import type { ExtensionCapabilities } from "../../kernel/extension-capabilities.ts";
 import { compile, GrepHit, GrepJob, GrepRow, GrepScan } from "./grep-scan.ts";
-import { validTopic } from "./messages.ts";
+import { validTopic } from "./topic-path.ts";
 import { publishedMessages } from "./published-messages.ts";
 
 export class GrepRefused extends Schema.TaggedError<GrepRefused>()("GrepRefused", {

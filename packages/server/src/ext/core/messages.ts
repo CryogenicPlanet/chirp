@@ -6,6 +6,8 @@ import { Message, MessageInput } from "@comms/protocol/messages";
 import type { ErrorDetail } from "@comms/protocol/errors";
 import { Publication } from "../../kernel/publication.ts";
 import type { Identity } from "../../kernel/identity.ts";
+import { StoredMessage } from "./stored-message.ts";
+import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { PageMoveIO } from "./topic-page-continuation.ts";
 import { Context, Crypto, DateTime, Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
@@ -21,18 +23,6 @@ import { moveTopic } from "./topic-move.ts";
 import { mentionsIn } from "./message-mentions.ts";
 import type { MessageQuery } from "../../kernel/extension-capabilities.ts";
 
-export const StoredMessage = Schema.Struct({
-	...Message.fields,
-	tags: Schema.fromJsonString(Schema.Array(Schema.String)),
-	meta: Schema.fromJsonString(Schema.JsonObject),
-});
-export const validTopic = (topic: string) =>
-	topic.length <= 200 && /^@?[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)*$/.test(topic);
-/** One sentence about the grammar, named beside it, so every path refusal says the same thing. */
-export const topicPathDetail = (field: string): ErrorDetail => ({
-	field,
-	hint: "Topic paths are lowercase: letters, digits, dot, underscore and hyphen, joined by /, optionally starting with @, at most 200 characters.",
-});
 const messageRows = Schema.decodeUnknownEffect(Schema.Array(StoredMessage));
 const jsonObject = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 /** Core domain operations consume the same SQL/read/mutation capabilities exposed to extensions. */

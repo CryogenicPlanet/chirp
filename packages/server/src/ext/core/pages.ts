@@ -7,7 +7,7 @@ import { assertSqlPublished } from "../../kernel/sql-publication.ts";
 import { HealthProbe } from "../../kernel/health-probe.ts";
 import { publishedTopics } from "./published-topics.ts";
 import { pageMarkdown } from "../../page-markdown.ts";
-import { validTopic } from "./messages.ts";
+import { validTopic } from "./topic-path.ts";
 
 export class PageRejected extends Schema.TaggedError<PageRejected>()("PageRejected", {
 	code: Schema.Literals(["page_not_found", "page_path_invalid", "pages_unavailable", "pages_move_pending"]),

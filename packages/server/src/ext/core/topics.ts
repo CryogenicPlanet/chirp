@@ -3,7 +3,9 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { KernelError } from "../../kernel/boot-channel.ts";
 
-import { Messages, StoredMessage, topicPathDetail, validTopic } from "./messages.ts";
+import { Messages } from "./messages.ts";
+import { StoredMessage } from "./stored-message.ts";
+import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { Identity } from "../../kernel/identity.ts";
 import { publishedTopics } from "./published-topics.ts";
 import { publishedActivity, publishedMessages } from "./published-messages.ts";

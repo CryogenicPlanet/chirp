@@ -1,4 +1,4 @@
-import { validTopic } from "./ext/core/messages.ts";
+import { validTopic } from "./ext/core/topic-path.ts";
 import { brandFont, escapeHtml, pageCrumbs, pageHref } from "./page-markdown.ts";
 
 /**

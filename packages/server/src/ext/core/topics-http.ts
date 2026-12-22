@@ -11,7 +11,7 @@ import { KernelError } from "../../kernel/boot-channel.ts";
 
 import { markView } from "./read-view.ts";
 import { withSeenBy } from "./read-marks.ts";
-import { topicPathDetail, validTopic } from "./messages.ts";
+import { topicPathDetail, validTopic } from "./topic-path.ts";
 
 export const topicHandlers = (api: typeof Api, extension: ExtensionApi) => {
 	const detail = (path: string, query: typeof TopicQuery.Type) =>

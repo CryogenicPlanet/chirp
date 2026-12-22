@@ -6,7 +6,7 @@ import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import { type EventRecord } from "@comms/protocol/events";
 import { type BootChannel, KernelError } from "../../kernel/boot-channel.ts";
 import type { Mutate } from "../../kernel/mutate.ts";
-import { topicPathDetail, validTopic } from "./messages.ts";
+import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { Identity } from "../../kernel/identity.ts";
 
 const StoredTopic = Schema.Struct({
