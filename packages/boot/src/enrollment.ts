@@ -4,7 +4,7 @@ import { authSecrets, refuse, committed, captureRefusal } from "./auth-primitive
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { Clock, Crypto, Effect, Schema, Struct, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { Events } from "./events.ts";
 import { expireRefreshReceipts, Token } from "./refresh-schema.ts";
 import { validFamily } from "./refresh-schema.ts";
@@ -55,7 +55,7 @@ const agentName = (name: string, owner: string | null) =>
 	/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) && name !== owner && name !== "boot";
 const hostName = (host: string) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(host);
 /** What a held collection reports. It never carries a secret: boot keeps the only access row's preimage-free hash. */
-export type HeldCollection =
+type HeldCollection =
 	| { readonly status: "pending"; readonly expires_at: number }
 	| { readonly status: "denied" | "expired" }
 	| { readonly status: "revoked" | "expired"; readonly family: string }

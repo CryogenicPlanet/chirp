@@ -15,7 +15,7 @@ export class SnapshotRejected extends Schema.TaggedError<SnapshotRejected>()("Sn
 	}
 }
 
-export interface Snapshot {
+interface Snapshot {
 	readonly generation: number;
 	readonly directory: string;
 }

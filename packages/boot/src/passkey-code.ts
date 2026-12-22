@@ -10,8 +10,14 @@ import {
 } from "@simplewebauthn/server";
 import { Clock, Crypto, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError, type AuthConfig } from "./auth.ts";
-import { allowedParties, codeTargetParty, originRelyingParty, type RelyingParty } from "./auth-origins.ts";
+import { AuthError } from "./auth-error.ts";
+import {
+	allowedParties,
+	codeTargetParty,
+	originRelyingParty,
+	type RelyingParty,
+	type AuthConfig,
+} from "./auth-origins.ts";
 import type { AssertionProof } from "./enrollment.ts";
 import { Events } from "./events.ts";
 import { requireOwner } from "./owner.ts";
@@ -21,9 +27,9 @@ import { OriginProofError, originProofPath } from "./origin-proof.ts";
 /** A code is SELECTOR-SECRET and shown once, so it lives briefly. The selector names the live code and is not
  * secret; only the right selector with a wrong secret counts, and wrong secrets lock redemption rather than destroy
  * the code, because redemption is public and its Origin header is forgeable. */
-export const passkeyCodeLifetimeMs = 10 * 60_000;
+const passkeyCodeLifetimeMs = 10 * 60_000;
 const passkeyCodeAttempts = 3;
-export const passkeyCodeLockoutMs = 60_000;
+const passkeyCodeLockoutMs = 60_000;
 /** A named domain's proof lives only as long as one fetch. */
 const originProofLifetimeMs = 30_000;
 

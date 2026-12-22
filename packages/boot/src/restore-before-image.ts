@@ -1,18 +1,18 @@
 import { Crypto, Effect, FileSystem, Path, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-export class RestoreBeforeImageError extends Schema.TaggedError<RestoreBeforeImageError>()("RestoreBeforeImageError", {
+class RestoreBeforeImageError extends Schema.TaggedError<RestoreBeforeImageError>()("RestoreBeforeImageError", {
 	code: Schema.Literal("restore_before_image_invalid"),
 }) {}
 
 const Suffix = Schema.Literals(["", "-wal", "-shm", "-journal"]);
-export const RestoreBeforeImage = Schema.Struct({
+const RestoreBeforeImage = Schema.Struct({
 	version: Schema.Literal(1),
 	storeId: Schema.String,
 	filename: Schema.String,
 	artifact: Schema.String,
 	files: Schema.Array(Schema.Struct({ suffix: Suffix, bytes: Schema.Int, hash: Schema.String })),
 });
-export type RestoreBeforeImage = typeof RestoreBeforeImage.Type;
+type RestoreBeforeImage = typeof RestoreBeforeImage.Type;
 const suffixes = ["", "-wal", "-shm", "-journal"] as const;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const invalid = () => new RestoreBeforeImageError({ code: "restore_before_image_invalid" });

@@ -6,7 +6,7 @@ import { type BootChannel, KernelError } from "../../kernel/boot-channel.ts";
 import { mentionsIn } from "./message-mentions.ts";
 import type { Mutate } from "../../kernel/mutate.ts";
 import { Message, MessageInput } from "@comms/protocol/messages";
-import { StoredMessage } from "./messages.ts";
+import { StoredMessage } from "./stored-message.ts";
 import type { Identity } from "../../kernel/identity.ts";
 
 // Called under Messages' permit through SQL commit and immediate outbox publication.

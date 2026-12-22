@@ -5,7 +5,7 @@ import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { Cause, Clock, Console, Effect, Exit, Layer, Schema, Semaphore } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import type { SqlError } from "effect/unstable/sql/SqlError";
-import { AuthError } from "../../src/auth.ts";
+import { AuthError } from "../../src/auth-error.ts";
 import { authFailure, authentication, sessionCookie } from "../../src/auth-http.ts";
 import { makeDatabaseRestoreAuth } from "../../src/database-restore-auth.ts";
 import { DatabaseRestoreRequest } from "../../src/database-restore-schema.ts";

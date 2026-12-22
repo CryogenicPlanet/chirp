@@ -62,7 +62,7 @@ const readEvidence = (pending: Effect.Success<Context.Service.Shape<typeof Event
 	});
 
 /** Shared startup evidence boundary; caller must first prove every previous app owner closed. */
-export const fenceAppStore = (filename: string, epoch: string, rejectedAttempt?: string, dataDirectory?: string) =>
+const fenceAppStore = (filename: string, epoch: string, rejectedAttempt?: string, dataDirectory?: string) =>
 	Effect.gen(function* () {
 		const bootSql = yield* SqlClient.SqlClient;
 		const events = yield* Events;
@@ -149,8 +149,8 @@ const make = (filename: string, dataDirectory?: string) =>
 		};
 	});
 
-export type RemoteRecoveryError = EventError | SqlError | StoreError | RemoteConnectionRejected;
-export interface RemoteRecoveryOptions {
+type RemoteRecoveryError = EventError | SqlError | StoreError | RemoteConnectionRejected;
+interface RemoteRecoveryOptions {
 	readonly appStore: RemoteStore;
 	readonly bootStore: RemoteStore;
 	readonly dataDirectory: string;
@@ -240,4 +240,3 @@ export class AppRecovery extends Context.Service<
 >()("comms/boot/AppRecovery") {}
 export const layer = (filename: string, dataDirectory?: string) =>
 	Layer.effect(AppRecovery, make(filename, dataDirectory));
-export const remoteLayer = (options: RemoteRecoveryOptions) => Layer.effect(AppRecovery, remoteRecovery(options));

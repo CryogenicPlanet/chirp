@@ -15,7 +15,7 @@ import { messageHandlers } from "./message-http.ts";
 import { topicHandlers } from "./topics-http.ts";
 import { KernelError } from "../../kernel/boot-channel.ts";
 import { Envelope } from "@comms/protocol/messages";
-import { validTopic } from "./messages.ts";
+import { validTopic } from "./topic-path.ts";
 import { waitForMessages } from "./message-wait.ts";
 import { makeMessageChanges } from "./message-changes.ts";
 import { markView } from "./read-view.ts";

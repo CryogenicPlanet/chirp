@@ -1,7 +1,8 @@
 import { bootRoute, checkBootOrigin } from "./boot-route.ts";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
-import { AuthError, type Auth } from "./auth.ts";
+import type { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { assertionProof, authFailure, body, humanSession } from "./auth-http.ts";
 
 /** Signal boot only after the finite response reaches the HTTP adapter. The external supervisor restarts it. */

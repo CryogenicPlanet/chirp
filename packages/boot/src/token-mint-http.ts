@@ -2,7 +2,8 @@ import { tokenExpiresHeader } from "@comms/protocol/headers";
 import { bootRoute, checkBootOrigin } from "./boot-route.ts";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
-import { AuthError, type Auth } from "./auth.ts";
+import type { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { assertionProof, authFailure, body, humanSession, sessionToken } from "./auth-http.ts";
 import { MintToken } from "./token-mint-schema.ts";
 

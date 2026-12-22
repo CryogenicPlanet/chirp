@@ -4,7 +4,7 @@ import { decodeRows } from "./decode-rows.ts";
 import { authSecrets, refuse, committed, captureRefusal } from "./auth-primitives.ts";
 import { Clock, Crypto, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { EditLock } from "./edit-lock.ts";
 import type { AssertionProof } from "./enrollment.ts";
 import { Scope } from "./enrollment-schema.ts";

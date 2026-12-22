@@ -1,7 +1,8 @@
 import { BunHttpServer, BunSocket } from "@effect/platform-bun";
 import { Effect, FileSystem, Option, Path, Ref, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
-import { Auth, AuthError } from "./auth.ts";
+import { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { offeredIdentities, SetupOffer } from "./oidc-schema.ts";
 import { requestBytes } from "./request-bytes.ts";
 

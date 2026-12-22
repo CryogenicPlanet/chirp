@@ -3,7 +3,7 @@ import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { Crypto, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { requireOwner } from "./owner.ts";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import type { RelyingParty } from "./auth-origins.ts";
 import { SettingsChange, canonicalSettings } from "./settings-schema.ts";
 import {
@@ -42,7 +42,7 @@ import {
 	type IdentityAction,
 } from "./oidc-schema.ts";
 
-export type AssertionAction =
+type AssertionAction =
 	| "enrollment.decide"
 	| "token.revoke"
 	| "lock.break"

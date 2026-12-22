@@ -4,7 +4,7 @@ import { Crypto, DateTime, Effect, Option, Schema } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import { type EventRecord } from "@comms/protocol/events";
 import { type BootChannel, KernelError } from "../../kernel/boot-channel.ts";
-import { validTopic } from "./messages.ts";
+import { validTopic } from "./topic-path.ts";
 import type { Identity } from "../../kernel/identity.ts";
 import { HealthProbe } from "../../kernel/health-probe.ts";
 import type { Mutate } from "../../kernel/mutate.ts";

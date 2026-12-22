@@ -1,11 +1,11 @@
 import { type Cause, Context, type Effect, Layer, type Ref } from "effect";
 import type { IngressConfiguration } from "./ingress-configuration.ts";
 import type { AppRecovery } from "./app-recovery.ts";
-import type { AuthConfig } from "./auth.ts";
+import type { AuthConfig } from "./auth-origins.ts";
 import type { BackupInventory } from "./backup-inventory.ts";
 import type { DatabaseBackup } from "./database-backup.ts";
 import type { DatabaseRestore } from "./database-restore.ts";
-import type { Editing } from "./edit-http.ts";
+import type { Editing } from "./edit-context.ts";
 import type { RequestEvents } from "./request-events.ts";
 import type { SupervisedChild } from "./supervisor.ts";
 

@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
 
 /** `true` admits every extension's managed routes, `false` none, and a list only those extensions'. */
-export type ApplicationManagedIngress = boolean | ReadonlyArray<string>;
+type ApplicationManagedIngress = boolean | ReadonlyArray<string>;
 export interface IngressConfiguration {
 	readonly applicationManagedIngress: ApplicationManagedIngress;
 	readonly error: string | null;

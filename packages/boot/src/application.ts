@@ -17,7 +17,7 @@ export interface ApplicationSource {
 	readonly dependenciesDirectory?: string;
 }
 
-export const snapshotEntry = Effect.fn("snapshotEntry")(function* (generation: Generation, dataDirectory: string) {
+const snapshotEntry = Effect.fn("snapshotEntry")(function* (generation: Generation, dataDirectory: string) {
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
 	const source = generation.snapshot_dir;
@@ -134,7 +134,7 @@ export const prepareGeneration = Effect.fn("prepareGeneration")(function* (
 });
 
 /** A durable intent prevents removed or interrupted page trees from being silently reseeded. */
-export const seedPages = Effect.fn("seedPages")(function* (options: ApplicationSource) {
+const seedPages = Effect.fn("seedPages")(function* (options: ApplicationSource) {
 	if (!options.seedPagesDirectory) return;
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;

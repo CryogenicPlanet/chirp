@@ -4,7 +4,7 @@ import { BunServices } from "@effect/platform-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { Cause, Console, Effect, Exit, Layer, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "../../src/auth.ts";
+import { AuthError } from "../../src/auth-error.ts";
 import { initializeBootSchema } from "../../src/boot-schema.ts";
 import { makePasskeyManagement } from "../../src/passkey-management.ts";
 import type { AssertionProof } from "../../src/enrollment.ts";

@@ -38,7 +38,7 @@ const Transition = Schema.Struct({
 	staged: Schema.Array(Schema.String),
 	deferred: Schema.Boolean,
 });
-export type Transition = typeof Transition.Type;
+type Transition = typeof Transition.Type;
 export class EditRejected extends Schema.TaggedError<EditRejected>()("EditRejected", {
 	code: Schema.Literals([
 		"authority_expired",
@@ -87,11 +87,11 @@ export interface Ownership {
 	readonly id: string;
 	readonly family: string;
 }
-export interface Outcome<A> {
+interface Outcome<A> {
 	readonly value: A;
 	readonly transitions: readonly Transition[];
 }
-export const StagedFile = Schema.Struct({
+const StagedFile = Schema.Struct({
 	path: Schema.String,
 	content: Schema.NullOr(Schema.Uint8Array),
 	sha: Schema.NullOr(Schema.String),

@@ -3,7 +3,7 @@ import { Cause, Effect, Layer, Schema } from "effect";
 import { FetchHttpClient, HttpServerResponse } from "effect/unstable/http";
 import { expect, test } from "vitest";
 import { RemoteDatabaseError } from "../src/remote-db-ops.ts";
-import { AuthError } from "../src/auth.ts";
+import { AuthError } from "../src/auth-error.ts";
 import { databaseRestoreResponse } from "../src/database-restore-http.ts";
 import type { DatabaseRestore } from "../src/database-restore.ts";
 import { SourceRejected } from "../src/source-schema.ts";

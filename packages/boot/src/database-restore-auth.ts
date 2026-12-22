@@ -2,7 +2,7 @@ import { decodeRows } from "./decode-rows.ts";
 import { on } from "@comms/storage/dialect";
 import { Clock, Crypto, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { captureRefusal, committed, canonicalProof } from "./auth-primitives.ts";
 import type { AssertionProof } from "./enrollment.ts";
 import {

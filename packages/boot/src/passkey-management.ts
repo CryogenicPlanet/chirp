@@ -3,8 +3,8 @@ import { committed, captureRefusal } from "./auth-primitives.ts";
 import { generateRegistrationOptions, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { Clock, Crypto, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError, type AuthConfig } from "./auth.ts";
-import { configuredParties, type RelyingParty } from "./auth-origins.ts";
+import { AuthError } from "./auth-error.ts";
+import { configuredParties, type RelyingParty, type AuthConfig } from "./auth-origins.ts";
 import type { AssertionProof } from "./enrollment.ts";
 import {
 	canonicalPasskeyAdd,

@@ -19,7 +19,7 @@ type Usage = {
 	readonly reusable_database_bytes: number;
 	readonly deleted: number;
 };
-export type EventStorageStatus =
+type EventStorageStatus =
 	| { readonly status: "unknown"; readonly reason: "remote_capacity_unavailable" }
 	| { readonly status: "unavailable"; readonly reason: string }
 	| (Usage & { readonly status: "within_budget" })

@@ -1,7 +1,7 @@
 import { on } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { requireOwner } from "./owner.ts";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { Clock, Crypto, Effect, Option, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { canonicalProof, authSecrets, refuse } from "./auth-primitives.ts";

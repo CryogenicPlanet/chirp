@@ -44,6 +44,9 @@ it("never proxies public or authenticated kernel namespace aliases to a live chi
 		"/init/../%5fkernel/control",
 		"/p/%2e%2e/_kernel/control",
 		"/%2f_kernel/control",
+		"//h/_kernel/control",
+		"/\\h/_kernel/control",
+		"//h/%5fkernel/control",
 	]) {
 		for (const headers of [
 			{},

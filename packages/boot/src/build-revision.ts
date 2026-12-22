@@ -4,7 +4,7 @@ import { Effect, FileSystem } from "effect";
 const revisionFile = decodeURIComponent(new URL("./revision", import.meta.url).pathname);
 
 /** A commit, or null for anything else, so a board never claims a version it cannot prove. */
-export const parseRevision = (text: string) => {
+const parseRevision = (text: string) => {
 	const value = text.trim();
 	return /^[0-9a-f]{7,40}$/.test(value) ? value : null;
 };

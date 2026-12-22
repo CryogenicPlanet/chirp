@@ -2,10 +2,7 @@ import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { pagePath } from "./public-paths.ts";
 
-export class PublicPagesUnavailable extends Schema.TaggedError<PublicPagesUnavailable>()(
-	"PublicPagesUnavailable",
-	{},
-) {}
+class PublicPagesUnavailable extends Schema.TaggedError<PublicPagesUnavailable>()("PublicPagesUnavailable", {}) {}
 const make = (directory: string) =>
 	Effect.gen(function* () {
 		const fs = yield* FileSystem.FileSystem;

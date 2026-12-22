@@ -2,7 +2,7 @@ import { clientLayer } from "@comms/storage/client";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 
-export class AppStoreLayoutError extends Schema.TaggedError<AppStoreLayoutError>()("AppStoreLayoutError", {
+class AppStoreLayoutError extends Schema.TaggedError<AppStoreLayoutError>()("AppStoreLayoutError", {
 	code: Schema.Literals(["app_layout_invalid", "app_store_missing", "app_checkpoint_busy"]),
 }) {
 	override get message() {
