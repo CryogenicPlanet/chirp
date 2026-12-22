@@ -8,9 +8,9 @@ import { SqlClient } from "effect/unstable/sql";
  * setup records it in boot's settings table with the first passkey, and nothing renames it afterwards. Read it from the
  * database each time, inside the caller's transaction when there is one, so no copy of it can go stale.
  */
-export const ownerKey = "owner_name";
+const ownerKey = "owner_name";
 /** Every image before the owner was named called the human this, so boards set up then keep it with their history. */
-export const legacyOwner = "rahul";
+const legacyOwner = "rahul";
 const reserved: ReadonlyArray<string> = ["boot", "system", "mcp", "here"];
 /**
  * Agent names' grammar. Boot and system speak for the board itself; `mcp` is the MCP extension's fallback posting name,

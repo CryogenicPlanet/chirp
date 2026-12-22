@@ -1,7 +1,7 @@
 import { Clock, DateTime, Effect, Ref, Result, Schema, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { createLocalJWKSet, errors, jwtVerify, type JSONWebKeySet, type JWTPayload } from "jose";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { OidcProvider } from "./oidc-schema.ts";
 
 /** A chirp sign-in issuer (auth.chirp.wiki or another deployment of packages/signin), read from boot's own
@@ -61,7 +61,7 @@ const Claims = Schema.Struct({
 });
 
 /** Verified identity claims. Identities match by issuer and subject; the label is only shown. */
-export interface OidcIdentity {
+interface OidcIdentity {
 	readonly issuer: string;
 	readonly subject: string;
 	readonly provider: OidcProvider;

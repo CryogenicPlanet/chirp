@@ -8,7 +8,7 @@ import { ArtifactRetentionRejected } from "../../src/artifact-retention.ts";
 import { DbOps, layer as backupLayer } from "../../src/db-ops.ts";
 import { AppRecovery, layer as recoveryLayer } from "../../src/app-recovery.ts";
 import { layer as ownersLayer } from "../../src/child-attempts.ts";
-import { AuthError } from "../../src/auth.ts";
+import { AuthError } from "../../src/auth-error.ts";
 import { ChildError } from "../../src/child-process.ts";
 import { type EventRecord, Events, layer as eventsLayer } from "../../src/events.ts";
 import { layer as generationsLayer } from "../../src/generations.ts";

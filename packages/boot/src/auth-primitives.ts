@@ -2,7 +2,7 @@ import { lockBootWrite } from "./boot-write-lock.ts";
 import { type Crypto, Effect, Result } from "effect";
 import type { AssertionProof } from "./enrollment.ts";
 import type { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 
 export const refuse = (code: AuthError["code"]) => Effect.fail(new AuthError({ code }));
 

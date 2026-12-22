@@ -7,7 +7,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { isSqlError } from "effect/unstable/sql/SqlError";
 import { isHttpClientError } from "effect/unstable/http/HttpClientError";
 import { ChildError } from "./child-process.ts";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { CutoverCleanupPending, FreezeTimeout } from "./cutover.ts";
 import { EditRejected } from "./edit-lock.ts";
 import { ArtifactRetentionRejected } from "./artifact-retention.ts";

@@ -11,7 +11,8 @@ import { artifactRetention, ArtifactRetentionRejected } from "./artifact-retenti
 import { storageHeadroom, StorageRejected } from "./storage-headroom.ts";
 import { DbOps } from "./db-ops.ts";
 import { AppRecovery } from "./app-recovery.ts";
-import { Auth, AuthError } from "./auth.ts";
+import { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { BackupRecord, backupPath, backupRelativePath } from "./backup-metadata.ts";
 import { ChildAttempts } from "./child-attempts.ts";
 import { ChildError } from "./child-process.ts";

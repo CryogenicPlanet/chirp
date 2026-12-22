@@ -28,86 +28,21 @@ import { makeTokens } from "./tokens.ts";
 import { makeLockBreak, canonicalLockBreak, type BreakLock } from "./lock-break.ts";
 import { canonicalRevocation, type RevokeFamily } from "./refresh-schema.ts";
 import { canonicalDecision, type EnrollmentDecision } from "./enrollment-schema.ts";
-import { allowedParties, makeOriginManagement, passkeyOriginMismatch, type RelyingParty } from "./auth-origins.ts";
+import { AuthError } from "./auth-error.ts";
+import {
+	allowedParties,
+	makeOriginManagement,
+	passkeyOriginMismatch,
+	type AuthConfig,
+	type RelyingParty,
+} from "./auth-origins.ts";
 import { makeActionAssertions, restartBinding } from "./action-assertions.ts";
 import { makePasskeyCodes } from "./passkey-code.ts";
 import { makeIdentityLinks } from "./identity-links.ts";
 import { identityId, identityPrefix, LinkedIdentity, type OfferedIdentity } from "./oidc-schema.ts";
-import type { OidcConfig } from "./oidc-client.ts";
 import { Events } from "./events.ts";
 import { agentNameTaken, readOwner, recordLegacyOwner, recordOwner, requireOwner, validOwnerName } from "./owner.ts";
 import type { RemoveOrigin } from "./passkey-code-schema.ts";
-
-/** The top-level origin is the primary one; boot generates absolute URLs from it. */
-export interface AuthConfig extends RelyingParty {
-	readonly additionalOrigins?: ReadonlyArray<RelyingParty>;
-	/** Set when origins came from PUBLIC_ORIGINS, which names no RP ID for passkeys stored before RP IDs were recorded. */
-	readonly originList?: boolean;
-	/** Operator recovery switch read by boot from its own environment: one setup may add a passkey while passkeys exist. */
-	readonly reopenSetup?: boolean;
-	/** Sign-in service for linked GitHub and Google identities; absent when the operator sets OIDC_ISSUER=none. */
-	readonly oidc?: OidcConfig;
-}
-
-export class AuthError extends Schema.TaggedError<AuthError>()("AuthError", {
-	code: Schema.Literals([
-		"already_collected",
-		"assertion_invalid",
-		"auth_configuration_invalid",
-		"authentication_failed",
-		"authentication_invalid",
-		"backup_engine_mismatch",
-		"backup_not_found",
-		"backup_not_restorable",
-		"board_busy",
-		"challenge_invalid",
-		"device_secret_invalid",
-		"enrollment_decided",
-		"enrollment_denied",
-		"enrollment_expired",
-		"enrollment_invalid",
-		"family_not_found",
-		"family_revoked",
-		"generation_not_restorable",
-		"grant_expired",
-		"grant_forbidden",
-		"grant_invalid",
-		"idempotency_conflict",
-		"identity_exists",
-		"identity_not_found",
-		"identity_not_linked",
-		"invalid_request",
-		"last_passkey",
-		"oidc_disabled",
-		"oidc_invalid",
-		"oidc_unavailable",
-		"origin_has_passkeys",
-		"origin_last_passkey",
-		"origin_invalid",
-		"origin_not_found",
-		"origin_protected",
-		"origin_unproven",
-		"owner_name_invalid",
-		"passkey_code_invalid",
-		"passkey_code_locked",
-		"passkey_exists",
-		"passkey_not_found",
-		"passkey_origin_mismatch",
-		"public_paths_retired",
-		"refresh_invalid",
-		"registration_failed",
-		"registration_invalid",
-		"restore_in_progress",
-		"scope_required",
-		"session_invalid",
-		"settings_conflict",
-		"setup_closed",
-		"setup_code_invalid",
-		"setup_required",
-		"token_expired",
-		"token_invalid",
-	]),
-}) {}
 
 const challengeRow = Schema.Struct({
 	id: Schema.String,

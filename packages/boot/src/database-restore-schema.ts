@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export const DatabaseRestoreParams = Schema.Struct({
+const DatabaseRestoreParams = Schema.Struct({
 	backup: Schema.String,
 	idempotency_key: Schema.optionalKey(Schema.String),
 });
@@ -40,7 +40,7 @@ export const databaseRestoreParams = (input: typeof DatabaseRestoreInput.Type): 
 	"backup" in input
 		? input
 		: { backup: input.id, ...(input.idempotency_key === undefined ? {} : { idempotency_key: input.idempotency_key }) };
-export const validDatabaseBackup = (backup: string) =>
+const validDatabaseBackup = (backup: string) =>
 	/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(backup);
 export const validDatabaseRestore = (params: DatabaseRestore) =>
 	validDatabaseBackup(params.backup) &&

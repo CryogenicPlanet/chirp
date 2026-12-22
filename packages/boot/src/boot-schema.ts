@@ -13,7 +13,7 @@ import { backupMetadataSchema } from "./backup-metadata.ts";
 import { mintSchema } from "./token-mint-schema.ts";
 import { sourceSchema, sourceTreeSchema } from "./source-schema.ts";
 
-export class BootSchemaTooNew extends Schema.TaggedError<BootSchemaTooNew>()("BootSchemaTooNew", {
+class BootSchemaTooNew extends Schema.TaggedError<BootSchemaTooNew>()("BootSchemaTooNew", {
 	found: Schema.Int,
 	supported: Schema.Int,
 }) {

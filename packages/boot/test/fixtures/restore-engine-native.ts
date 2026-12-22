@@ -5,7 +5,7 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { Console, Effect, FileSystem, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { resolveRestoreTarget } from "../../src/database-restore-auth.ts";
-import { AuthError } from "../../src/auth.ts";
+import { AuthError } from "../../src/auth-error.ts";
 
 const Settings = Schema.Struct({
 	host: Schema.String,

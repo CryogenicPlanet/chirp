@@ -108,16 +108,13 @@ const runCron = <E, R>(_schedule: unknown, run: (at: number) => Effect.Effect<vo
 
 		const proxyPath = join(boot, "src/proxy.ts");
 		const proxy = await readFile(proxyPath, "utf8");
-		const forward = "return yield* client.execute(outgoing).pipe(";
-		expect(proxy.split("import { Clock, Crypto, Effect, Ref, Stream }")).toHaveLength(2);
+		const forward = "return yield* exchange({";
+		expect(proxy.split("import { Clock, Crypto, Effect, Ref }")).toHaveLength(2);
 		expect(proxy.split(forward)).toHaveLength(2);
 		await writeFile(
 			proxyPath,
 			proxy
-				.replace(
-					"import { Clock, Crypto, Effect, Ref, Stream }",
-					"import { Clock, Crypto, Effect, FileSystem, Ref, Stream }",
-				)
+				.replace("import { Clock, Crypto, Effect, Ref }", "import { Clock, Crypto, Effect, FileSystem, Ref }")
 				.replace(
 					forward,
 					`

@@ -8,7 +8,7 @@ import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { Cause, Console, Effect, Ref, Schema, Semaphore } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { LockTimeoutError, SqlError, SqlSyntaxError } from "effect/unstable/sql/SqlError";
-import { AuthError } from "../../src/auth.ts";
+import { AuthError } from "../../src/auth-error.ts";
 import { authFailure } from "../../src/auth-http.ts";
 import { ChildError } from "../../src/child-process.ts";
 import { EventError, type Events } from "../../src/events.ts";

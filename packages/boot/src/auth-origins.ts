@@ -1,8 +1,9 @@
 import { committed, captureRefusal, refuse } from "./auth-primitives.ts";
 import { Clock, Effect, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError, type AuthConfig } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import type { AssertionProof } from "./enrollment.ts";
+import type { OidcConfig } from "./oidc-client.ts";
 import { Events } from "./events.ts";
 import { requireOwner } from "./owner.ts";
 import { canonicalOriginRemove, type RemoveOrigin } from "./passkey-code-schema.ts";
@@ -11,6 +12,17 @@ import { canonicalOriginRemove, type RemoveOrigin } from "./passkey-code-schema.
 export interface RelyingParty {
 	readonly rpId: string;
 	readonly expectedOrigin: string;
+}
+
+/** The top-level origin is the primary one; boot generates absolute URLs from it. */
+export interface AuthConfig extends RelyingParty {
+	readonly additionalOrigins?: ReadonlyArray<RelyingParty>;
+	/** Set when origins came from PUBLIC_ORIGINS, which names no RP ID for passkeys stored before RP IDs were recorded. */
+	readonly originList?: boolean;
+	/** Operator recovery switch read by boot from its own environment: one setup may add a passkey while passkeys exist. */
+	readonly reopenSetup?: boolean;
+	/** Sign-in service for linked GitHub and Google identities; absent when the operator sets OIDC_ISSUER=none. */
+	readonly oidc?: OidcConfig;
 }
 
 /** https (http only for localhost), an exact origin, and a bare RP ID that contains the origin's host. */

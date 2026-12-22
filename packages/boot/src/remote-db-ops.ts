@@ -33,7 +33,7 @@ export class RemoteDatabaseError extends Schema.TaggedError<RemoteDatabaseError>
 		return messages[this.code];
 	}
 }
-export interface RemoteDbOpsOptions {
+interface RemoteDbOpsOptions {
 	readonly store: Effect.Effect<RemoteStore, unknown>;
 	readonly withStore: <A, E>(
 		store: RemoteStore,

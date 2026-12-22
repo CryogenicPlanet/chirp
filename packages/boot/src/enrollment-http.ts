@@ -1,10 +1,12 @@
 import { bootRoute, checkBootOrigin } from "./boot-route.ts";
 import { SettingsChange } from "./settings-schema.ts";
 import { SourceResetParams } from "./source-reset-schema.ts";
-import type { Editing } from "./edit-http.ts";
+import type { Editing } from "./edit-context.ts";
 import { Clock, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
-import { AuthError, type Auth, type AuthConfig } from "./auth.ts";
+import type { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
+import type { AuthConfig } from "./auth-origins.ts";
 import { assertionProof, humanSession, authFailure, authErrorResponse, body } from "./auth-http.ts";
 import { AddPasskey, DeletePasskey } from "./passkey-management-schema.ts";
 import { PasskeyCodeParams, RemoveOrigin } from "./passkey-code-schema.ts";

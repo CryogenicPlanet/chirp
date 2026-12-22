@@ -59,7 +59,7 @@ export class ChildError extends Schema.TaggedError<ChildError>()("ChildError", {
 			: `Child operation failed: ${this.code}`;
 	}
 }
-export type Launch = typeof ChildConfiguration.Type;
+type Launch = typeof ChildConfiguration.Type;
 
 /** One keeper-owned process lifetime, with positive exit evidence independent of boot's lifetime. */
 export const launchChild = Effect.fn("launchChild")(function* (options: Launch, isolated = false) {

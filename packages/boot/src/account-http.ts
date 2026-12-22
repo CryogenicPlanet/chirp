@@ -1,7 +1,8 @@
 import { bootRoute } from "./boot-route.ts";
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
-import { AuthError, type Auth } from "./auth.ts";
+import type { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { authFailure, humanSession } from "./auth-http.ts";
 
 /** Human-only account metadata, available without a healthy app or a fresh assertion. */

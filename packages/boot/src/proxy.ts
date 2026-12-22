@@ -1,25 +1,5 @@
-import {
-	agentHeader,
-	applicationBearerPattern,
-	applicationCookiePrefix,
-	applicationIngressPath,
-	ingressTargetHeader,
-	ingressChallengeHeader,
-	authKindHeader,
-	baseVersionHeader,
-	headerLabel,
-	headerPrefix,
-	initHeader,
-	initStaleHeader,
-	initVersionHeader,
-	instanceHeader,
-	labelHeader,
-	requestIdHeader,
-	scopesHeader,
-	tokenExpiresHeader,
-	traceparentHeader,
-} from "@comms/protocol/headers";
-import { applicationCookies, isReservedIngressPath } from "./application-ingress.ts";
+import { applicationBearerPattern, baseVersionHeader, headerLabel, tokenExpiresHeader } from "@comms/protocol/headers";
+import { isReservedIngressPath } from "./application-ingress.ts";
 import { ingressEnabled } from "./ingress-configuration.ts";
 import { recoveryRoute } from "./recovery-http.ts";
 import { settingsRoute } from "./settings-http.ts";
@@ -28,23 +8,19 @@ import { buildRevision } from "./build-revision.ts";
 import { restartRoute } from "./restart-http.ts";
 import { databaseRestoreRoute } from "./database-restore-http.ts";
 import { backupRoute } from "./backup-http.ts";
-import { Clock, Crypto, Effect, Ref, Stream } from "effect";
-import {
-	Cookies,
-	HttpBody,
-	HttpClient,
-	HttpClientRequest,
-	HttpServerRequest,
-	HttpServerResponse,
-} from "effect/unstable/http";
-import { Auth, AuthError } from "./auth.ts";
+import { Clock, Crypto, Effect, Ref } from "effect";
+import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { authenticate, authErrorResponse, authFailure, authRoute, namesGrant, sessionCookie } from "./auth-http.ts";
 import { grantChannel, grantPathAllowed, grantRoute } from "./grant-http.ts";
 import { reachesAttempt } from "./internal-channel.ts";
 import { editRoute } from "./edit-http.ts";
+import { admitAnonymous, admitGrant, admitQueued } from "./proxy-admission.ts";
+import { exchange } from "./proxy-exchange.ts";
 import { passkeyManagementRoute } from "./passkey-management-http.ts";
 import { passkeyCodeRoute } from "./passkey-code-http.ts";
-import { oidcCookie, oidcRoute } from "./oidc-http.ts";
+import { oidcRoute } from "./oidc-http.ts";
 import { oidcCallbackPath } from "./identity-links.ts";
 import { accountRoute } from "./account-http.ts";
 import { tokenMintRoute } from "./token-mint-http.ts";
@@ -108,15 +84,24 @@ const reserved: readonly string[] = Object.freeze([
 	"/approve",
 	"/setup",
 ]);
-const hopHeaders: readonly string[] = Object.freeze([
-	"connection",
-	"keep-alive",
-	"proxy-authenticate",
-	"proxy-authorization",
-	"te",
-	"trailer",
-	"transfer-encoding",
-	"upgrade",
+/** Board pages and assets anyone may read; the app serves them. */
+const publicPaths: readonly string[] = Object.freeze([
+	"/onboarding",
+	"/favicon.svg",
+	"/assets/board.js",
+	"/assets/style.css",
+	"/assets/schibsted-grotesk-latin.woff2",
+	"/assets/schibsted-grotesk-latin-ext.woff2",
+	"/assets/schibsted-grotesk-italic-latin.woff2",
+	"/assets/pixelify-sans-latin.woff2",
+	"/assets/jetbrains-mono-latin.woff2",
+	"/init",
+	"/init.md",
+	"/page-assets/markdown.css",
+	"/page-assets/highlight.css",
+	"/page-assets/mermaid.js",
+	"/page-assets/mermaid-init.js",
+	"/page-assets/tailwind.js",
 ]);
 // Browsers fetch a worker's script with `Service-Worker: script`, to register it and at the update check after each
 // navigation in its scope. Clearing storage there unregisters a worker installed before this refusal; cookies stay.
@@ -133,25 +118,6 @@ const serviceWorkerRefused = () =>
 		},
 		{ status: 403, headers: { "cache-control": "no-store", "clear-site-data": '"storage"' } },
 	);
-/** Anonymous managed traffic is never queued: while the board is frozen, or an app bearer finds no live app, it is told to retry. */
-const busy = () =>
-	HttpServerResponse.jsonUnsafe(
-		{
-			error: {
-				code: "board_busy",
-				message: "The board is starting, reloading or restoring.",
-				hint: "Retry after the Retry-After interval.",
-				retriable: true,
-			},
-		},
-		{ status: 503, headers: { "cache-control": "no-store", "retry-after": "2" } },
-	);
-const varyOnServiceWorker = (headers: Record<string, string>) => {
-	const current = headers.vary;
-	if (current !== undefined && current.split(",").some((item) => item.trim().toLowerCase() === serviceWorkerHeader))
-		return headers;
-	return { ...headers, vary: current === undefined ? "Service-Worker" : `${current}, Service-Worker` };
-};
 
 export const proxy = Effect.gen(function* () {
 	const { child, authConfig, editing, requests, backups, restores, captures, phase, restart, storeIdentity } =
@@ -234,7 +200,6 @@ export const proxy = Effect.gen(function* () {
 				)
 					return yield* new AuthError({ code: "scope_required" });
 
-				let destination = yield* Ref.get(child.traffic.route);
 				const state = yield* Ref.get(child.status);
 				const safeState = {
 					...state,
@@ -310,213 +275,27 @@ export const proxy = Effect.gen(function* () {
 						},
 						{ status: 503 },
 					);
-				if (grant) {
-					// Grant requests are admitted without waiting; a freeze that began after the gate still refuses.
-					const admitted = yield* child.traffic.requests.admitNow;
-					if (!admitted) return authErrorResponse("board_busy");
-					destination = admitted.destination;
-					if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-						const mutation = yield* child.traffic.admitNow;
-						if (!mutation) return authErrorResponse("board_busy");
-						destination = mutation.destination;
-					}
-					// A cutover between validation and admission can switch the route to an accepted candidate; a grant
-					// only ever reaches the live generation whose attempt it was validated against.
-					if (grantEpoch === undefined || !reachesAttempt(destination, grantEpoch))
-						return authErrorResponse("board_busy");
-				} else if (managedIngress) {
-					// Anonymous traffic never waits in the freeze queue or the write gate, where it could crowd out signed-in
-					// requests. Only a live app that accepts it is offered it; otherwise it gets the answer it would get with
-					// ingress off. An application bearer belongs to the app's own clients, so it learns the app is unavailable.
-					const live = yield* Ref.get(child.traffic.route);
-					if (!live?.applicationManagedIngress)
-						return applicationBearer
-							? live
-								? authErrorResponse("credential_required", 401)
-								: busy()
-							: yield* new AuthError({ code: "session_invalid" });
-					const admitted = yield* child.traffic.requests.admitNow;
-					if (!admitted) return busy();
-					destination = admitted.destination;
-					if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-						const mutation = yield* child.traffic.admitNow;
-						if (!mutation) return busy();
-						destination = mutation.destination;
-					}
-				} else {
-					const requestAdmission = yield* child.traffic.requests.awaitDestination.pipe(Effect.result);
-					if (requestAdmission._tag === "Failure") return expires(unavailable());
-					if (requestAdmission.success.waited && identity) identity = yield* authenticate(auth, request);
-					destination = requestAdmission.success.destination;
-					if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-						const admitted = yield* child.traffic.awaitDestination;
-						destination = admitted.destination;
-						if (admitted.waited && identity) identity = yield* authenticate(auth, request);
-					}
-				}
-				// The route can change between the check above and admission; recheck what was actually admitted.
-				if (!destination)
-					return managedIngress && !applicationBearer
-						? yield* new AuthError({ code: "session_invalid" })
-						: expires(unavailable());
-				if (managedIngress && !destination.applicationManagedIngress)
-					return applicationBearer
-						? authErrorResponse("credential_required", 401)
-						: yield* new AuthError({ code: "session_invalid" });
-				const delivered = destination;
-				const connectionHeaders = new Set(
-					(request.headers.connection ?? "")
-						.toLowerCase()
-						.split(",")
-						.map((name) => name.trim()),
-				);
-				const headers = Object.fromEntries(
-					Object.entries(request.headers).filter(
-						([name]) =>
-							!hopHeaders.includes(name) &&
-							!connectionHeaders.has(name) &&
-							!name.startsWith(headerPrefix) &&
-							!name.startsWith("x-forwarded-") &&
-							![
-								"host",
-								"authorization",
-								"cookie",
-								"x-boot-secret",
-								"forwarded",
-								"content-length",
-								"traceparent",
-								"tracestate",
-								"baggage",
-							].includes(name),
-					),
-				);
+				const admission = yield* grant
+					? admitGrant(child.traffic, request, identity, grantEpoch)
+					: managedIngress
+						? admitAnonymous(child.traffic, request, applicationBearer)
+						: admitQueued(child.traffic, request, identity, authenticate(auth, request));
+				if (admission._tag === "Refused") return admission.response;
+				identity = admission.identity;
+				if (admission._tag === "Unavailable") return expires(unavailable());
+				const { destination } = admission;
 				if (observed) yield* observed.attribute(identity, destination.generation);
-				let outgoing = HttpClientRequest.make(request.method)(
-					`http://127.0.0.1:${destination.port}${managedIngress ? applicationIngressPath : path + url.search}`,
-					{
-						headers: {
-							...headers,
-							...(request.headers[initHeader] && /^[a-f0-9]{64}$/.test(request.headers[initHeader])
-								? { [initHeader]: request.headers[initHeader] }
-								: {}),
-							...(managedIngress ? { [ingressTargetHeader]: path + url.search } : {}),
-							...(managedIngress && applicationBearer && !connectionHeaders.has("authorization")
-								? { authorization: request.headers.authorization }
-								: {}),
-							...(delivered.applicationManagedIngress &&
-							!connectionHeaders.has("cookie") &&
-							applicationCookies(request.headers.cookie)
-								? { cookie: applicationCookies(request.headers.cookie) }
-								: {}),
-							"x-boot-secret": destination.secret,
-							[requestIdHeader]: requestId,
-							...(observed ? { [traceparentHeader]: observed.trace } : {}),
-							...(identity
-								? {
-										[agentHeader]: identity.agent,
-										[authKindHeader]: identity.kind,
-										[instanceHeader]: identity.id,
-										[scopesHeader]: identity.scopes.join(","),
-										[labelHeader]: identity.label,
-										[tokenExpiresHeader]: String(identity.expiresAt),
-									}
-								: {}),
-						},
-					},
-				);
-				if (
-					request.method !== "GET" &&
-					request.method !== "HEAD" &&
-					((request.headers["content-length"] !== undefined && request.headers["content-length"] !== "0") ||
-						request.headers["transfer-encoding"] !== undefined)
-				)
-					outgoing = outgoing.pipe(
-						HttpClientRequest.bodyStream(request.stream, { contentType: headers["content-type"] ?? "" }),
-					);
-				const client = yield* HttpClient.HttpClient;
-
-				return yield* client.execute(outgoing).pipe(
-					Effect.flatMap((response) =>
-						Effect.gen(function* () {
-							if (
-								managedIngress &&
-								!applicationBearer &&
-								response.status === 401 &&
-								response.headers[ingressChallengeHeader] === "credential_required"
-							)
-								return yield* authFailure(Effect.fail(new AuthError({ code: "session_invalid" })));
-							const connection = new Set(
-								(response.headers.connection ?? "")
-									.toLowerCase()
-									.split(",")
-									.map((name) => name.trim()),
-							);
-							const converted = HttpServerResponse.fromClientResponse(response);
-							const responseHeaders = varyOnServiceWorker(
-								Object.fromEntries(
-									Object.entries(response.headers).filter(
-										([name]) =>
-											!hopHeaders.includes(name) &&
-											!connection.has(name) &&
-											name !== "x-boot-secret" &&
-											(!name.startsWith(headerPrefix) || [initVersionHeader, initStaleHeader].includes(name)) &&
-											name !== "set-cookie" &&
-											// One widens a worker's scope over boot's paths; the other could clear boot's session cookie.
-											name !== "service-worker-allowed" &&
-											name !== "clear-site-data",
-									),
-								),
-							);
-							if (converted.body._tag !== "Stream")
-								return HttpServerResponse.empty({ status: response.status, headers: responseHeaders });
-							let body = converted.body.stream;
-							const credential = identity;
-							if (
-								credential &&
-								(path === "/api/events" ||
-									responseHeaders["content-type"]?.split(";")[0]?.trim() === "text/event-stream")
-							) {
-								// Authentication remains at the credential boundary even when the app owns the stream.
-								body = body.pipe(
-									Stream.takeWhileEffect(() =>
-										authenticate(auth, request).pipe(
-											Effect.map((current) => current.scopes.includes("read")),
-											Effect.timeout("2 seconds"),
-											Effect.orElseSucceed(() => false),
-										),
-									),
-									Stream.interruptWhen(
-										Effect.gen(function* () {
-											yield* Effect.sleep(Math.max(0, credential.expiresAt - (yield* Clock.currentTimeMillis)));
-										}),
-									),
-								);
-							}
-							const forwarded = HttpServerResponse.empty({
-								status: response.status,
-								cookies: connection.has("set-cookie")
-									? Cookies.empty
-									: Cookies.fromIterable(
-											Object.values(response.cookies.cookies).filter(
-												(cookie) =>
-													cookie.name !== sessionCookie &&
-													cookie.name !== oidcCookie &&
-													// Narrowed only while the live app serves anonymous traffic.
-													(!delivered.applicationManagedIngress || cookie.name.startsWith(applicationCookiePrefix)),
-											),
-										),
-							}).pipe(
-								HttpServerResponse.setBody(HttpBody.stream(body, responseHeaders["content-type"] ?? "")),
-								HttpServerResponse.setHeaders(responseHeaders),
-							);
-							return responseHeaders["content-type"] === undefined
-								? HttpServerResponse.removeHeader(forwarded, "content-type")
-								: forwarded;
-						}),
-					),
-					Effect.orElseSucceed(unavailable),
-					Effect.map(expires),
-				);
+				return yield* exchange({
+					auth,
+					request,
+					url,
+					destination,
+					identity,
+					managedIngress,
+					applicationBearer,
+					requestId,
+					trace: observed?.trace,
+				}).pipe(Effect.orElseSucceed(unavailable), Effect.map(expires));
 			}),
 		);
 	const routed = Effect.gen(function* () {
@@ -600,26 +379,7 @@ export const proxy = Effect.gen(function* () {
 		const tokenResponse = yield* tokenRoute(auth);
 		if (tokenResponse) return tokenResponse;
 		const explicitCredential = (request.headers.authorization !== undefined && !applicationBearer) || boardSession;
-		const isPublic =
-			(request.method === "GET" || request.method === "HEAD") &&
-			[
-				"/onboarding",
-				"/favicon.svg",
-				"/assets/board.js",
-				"/assets/style.css",
-				"/assets/schibsted-grotesk-latin.woff2",
-				"/assets/schibsted-grotesk-latin-ext.woff2",
-				"/assets/schibsted-grotesk-italic-latin.woff2",
-				"/assets/pixelify-sans-latin.woff2",
-				"/assets/jetbrains-mono-latin.woff2",
-				"/init",
-				"/init.md",
-				"/page-assets/markdown.css",
-				"/page-assets/highlight.css",
-				"/page-assets/mermaid.js",
-				"/page-assets/mermaid-init.js",
-				"/page-assets/tailwind.js",
-			].includes(path);
+		const isPublic = (request.method === "GET" || request.method === "HEAD") && publicPaths.includes(path);
 		const managedIngress =
 			!explicitCredential &&
 			(!isPublic || applicationBearer) &&

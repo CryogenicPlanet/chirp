@@ -5,7 +5,7 @@ const Days = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 36500 }));
 // Historical signed requests and receipts retain their original canonical shape for exact replay.
 export const EventRetention = Schema.Struct({ http_request_days: Days, other_days: Days });
 const Percent = Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThan(100));
-export const StoragePolicy = Schema.Struct({
+const StoragePolicy = Schema.Struct({
 	backup_percent: Percent,
 	event_percent: Percent,
 	headroom_percent: Percent.check(Schema.isGreaterThanOrEqualTo(5)),

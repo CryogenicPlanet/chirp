@@ -1,7 +1,8 @@
 import { bootRoute, checkBootOrigin } from "./boot-route.ts";
 import { Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/unstable/http";
-import { AuthError, type Auth } from "./auth.ts";
+import type { Auth } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { assertionProof, humanSession, authFailure, body } from "./auth-http.ts";
 import { PasskeyRegistrationResponse } from "./passkey-management-schema.ts";
 

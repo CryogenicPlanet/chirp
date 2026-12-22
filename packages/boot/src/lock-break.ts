@@ -2,7 +2,7 @@ import { requireOwner } from "./owner.ts";
 import { committed, captureRefusal } from "./auth-primitives.ts";
 import { Clock, Effect, Result, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { EditLock, EditRejected } from "./edit-lock.ts";
 import type { AssertionProof } from "./enrollment.ts";
 

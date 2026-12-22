@@ -51,7 +51,7 @@ export interface ActiveChild {
 	readonly receipt: string;
 }
 /** What the app is told about the board it serves. Values come from boot's own configuration, never the app. */
-export interface BoardSettings {
+interface BoardSettings {
 	/** The primary public origin, for links and metadata the app publishes about itself. */
 	readonly origin: string;
 	/** Which extensions' managed routes boot forwards anonymous traffic to, read at each launch. */

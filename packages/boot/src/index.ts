@@ -25,7 +25,9 @@ import {
 } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { HttpRouter, HttpServerResponse } from "effect/unstable/http";
-import { Auth, AuthError, layer as authLayer, type AuthConfig } from "./auth.ts";
+import { Auth, layer as authLayer } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
+import type { AuthConfig } from "./auth-origins.ts";
 import { authErrorResponse, validateAuthConfig } from "./auth-http.ts";
 import type { ApplicationSource } from "./application.ts";
 import { initializeBootSchema, BootIdentityUpgradePending } from "./boot-schema.ts";

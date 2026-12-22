@@ -10,7 +10,7 @@ import { GenerationPreparation } from "./generation-preparation.ts";
 import { artifactRetention, ArtifactRetentionRejected } from "./artifact-retention.ts";
 import { HeadroomPolicy, storageHeadroom, StorageRejected } from "./storage-headroom.ts";
 import { DbOps } from "./db-ops.ts";
-import { AuthError } from "./auth.ts";
+import { AuthError } from "./auth-error.ts";
 import { AppRecovery } from "./app-recovery.ts";
 import { snapshotStoreEntry, type ApplicationSource } from "./application.ts";
 import { ChildAttempts } from "./child-attempts.ts";

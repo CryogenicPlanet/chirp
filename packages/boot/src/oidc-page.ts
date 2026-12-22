@@ -1,5 +1,5 @@
 import { authStyles, skyHeader } from "./auth-styles.ts";
-import type { AuthError } from "./auth.ts";
+import type { AuthError } from "./auth-error.ts";
 import { escape } from "./enrollment-page.ts";
 
 /** Nothing on these pages loads, runs or submits; the continue page only navigates within the board. */

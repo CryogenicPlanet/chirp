@@ -31,7 +31,7 @@ const regular = Effect.fn("ownership.regular")(function* (filename: string) {
 });
 
 /** Never follows a link while changing ownership. Published dependency links remain relative. */
-export const ownTree = Effect.fn("ownership.tree")(function* (
+const ownTree = Effect.fn("ownership.tree")(function* (
 	root: string,
 	uid: number,
 	gid: number,
