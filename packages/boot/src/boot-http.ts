@@ -1,4 +1,4 @@
-import { type Cause, Context, type Effect, type Ref } from "effect";
+import { type Cause, Context, type Effect, Layer, type Ref } from "effect";
 import type { IngressConfiguration } from "./ingress-configuration.ts";
 import type { AppRecovery } from "./app-recovery.ts";
 import type { AuthConfig } from "./auth-origins.ts";
@@ -32,3 +32,4 @@ export class BootHttp extends Context.Service<
 		readonly restart: Effect.Effect<void>;
 	}
 >()("comms/boot/BootHttp") {}
+export const layer = (value: BootHttp["Service"]) => Layer.succeed(BootHttp, value);

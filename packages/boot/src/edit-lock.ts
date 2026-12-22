@@ -70,6 +70,7 @@ export class EditAuthority extends Context.Service<
 		readonly repairRevert?: boolean;
 	}
 >()("comms/boot/EditAuthority") {}
+export const authorityLayer = (authority: EditAuthority["Service"]) => Layer.succeed(EditAuthority, authority);
 
 /** Run inside the caller's admission transaction; the caller owns refusal and transition handling. */
 export const editAuthorityActive = (sql: SqlClient.SqlClient, authority: EditAuthority["Service"], now: number) =>
