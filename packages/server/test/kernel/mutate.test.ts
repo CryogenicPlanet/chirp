@@ -10,6 +10,8 @@ it.for([
 	"receipt",
 	"variable-batch",
 	"reserve-lost",
+	"release-lost",
+	"release-reply-lost",
 	"caught-reserve",
 	"caught-second-reserve",
 	"event-mismatch",

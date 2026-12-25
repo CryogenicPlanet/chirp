@@ -247,7 +247,15 @@ const make = Effect.gen(function* () {
 			return request(`/_boot/events?${params}`, EventPage, undefined, input.wait ? input.wait * 1000 + 5000 : 1500);
 		},
 		reserve: (transaction: string, count: number) => request("/_boot/seq/reserve", Range, { transaction, count }),
-		append: (batch: Batch) => request("/_boot/events/append", fenceSchema, batch).pipe(Effect.tap(advance)),
+		append: (batch: Batch) =>
+			request(
+				"/_boot/events/append",
+				fenceSchema,
+				batch,
+				// Boot reroutes the whole event log for a move. Giving up early rolls that back, and the relay's retry
+				// starts it again while every other write waits.
+				batch.events.some((event) => event.type === "topic.moved") ? 60_000 : 1500,
+			).pipe(Effect.tap(advance)),
 		abort: (transaction: string) =>
 			client
 				.execute(
