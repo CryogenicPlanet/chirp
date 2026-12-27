@@ -105,3 +105,43 @@ it("counts a reservation boot no longer holds as released, and no other refusal"
 	// A body that never arrives must not hold the writer permit past the deadline.
 	expect((await abort(new ReadableStream()))._tag).toBe("Failure");
 });
+
+it("names a reservation held by an earlier write, and no other refusal", async () => {
+	const reserve = (code: string) =>
+		Effect.runPromise(
+			Effect.gen(function* () {
+				return yield* (yield* BootChannel).reserve("later", 1).pipe(Effect.flip);
+			}).pipe(
+				Effect.provide(
+					layer.pipe(
+						Layer.provide(
+							Layer.succeed(
+								HttpClient.HttpClient,
+								HttpClient.make((request) =>
+									Effect.succeed(
+										HttpClientResponse.fromWeb(request, Response.json({ error: { code } }, { status: 409 })),
+									),
+								),
+							),
+						),
+						Layer.provide(
+							ConfigProvider.layer(
+								ConfigProvider.fromUnknown({
+									WRITER_EPOCH: "epoch",
+									APP_STORE: "file:/unused.db",
+									APP_DATABASE: "/unused.db",
+									GENERATION: "1",
+									STATE: "live",
+									BOOT_URL: "http://localhost",
+									BOOT_SECRET: "secret",
+								}),
+							),
+						),
+					),
+				),
+				Effect.scoped,
+			),
+		);
+	expect((await reserve("publication_pending")).code).toBe("write_pending");
+	expect((await reserve("stale_attempt")).code).toBe("boot_unavailable");
+});

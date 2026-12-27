@@ -104,6 +104,7 @@ it("recovers a legacy pending reservation without synthesizing missing audit his
 	await app.run({ op: "recover", epoch: "old" });
 	await app.sql("INSERT INTO event_batches VALUES('legacy','old',1,2,'pending')");
 	await app.sql("UPDATE seq SET next=3,pending_id='legacy',pending_attempt='old',pending_from=1,pending_to=2");
+	expect(await app.run({ op: "pending" })).toMatchObject({ _tag: "Failure" });
 	expect(await app.run({ op: "recover", epoch: "replacement" })).toMatchObject({ _tag: "Success" });
 	expect(await app.sql("SELECT state FROM event_batches")).toEqual([{ state: "aborted" }]);
 	expect(await app.sql("SELECT seq FROM events")).toEqual([]);

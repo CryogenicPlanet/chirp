@@ -160,6 +160,7 @@ const program = Effect.gen(function* () {
 		const unused = Effect.die("Unexpected test operation");
 		const service: Events["Service"] = {
 			state: unused,
+			pendingSince: unused,
 			changed: () => unused,
 			stopWaiting: Effect.void,
 			append: () => unused,
