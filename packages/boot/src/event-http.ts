@@ -349,7 +349,10 @@ export const eventRoute = (
 						return HttpServerResponse.jsonUnsafe(yield* service.append(body, attempt.epoch));
 					}
 					return failure("method_invalid", 405);
-				}).pipe(Effect.timeout("2 seconds")),
+				}).pipe(
+					// The child sets the append deadline, longer for a topic move; its disconnect ends this request.
+					Effect.timeout(url.pathname === "/_boot/events/append" ? "60 seconds" : "2 seconds"),
+				),
 			)
 			.pipe((effect) => eventFailure(effect, 1));
 	});

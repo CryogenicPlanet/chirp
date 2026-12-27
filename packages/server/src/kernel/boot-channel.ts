@@ -29,6 +29,9 @@ export const Batch = Schema.Struct({
 	events: Schema.Array(EventRecord),
 });
 export type Batch = typeof Batch.Type;
+const ReservationMismatch = Schema.Struct({
+	error: Schema.Struct({ code: Schema.Literal("reservation_mismatch") }),
+});
 const HandlerFailure = Schema.Struct({
 	error: Schema.Struct({ code: Schema.Literal("handler_failed"), retriable: Schema.Literal(false) }),
 });
@@ -247,7 +250,15 @@ const make = Effect.gen(function* () {
 			return request(`/_boot/events?${params}`, EventPage, undefined, input.wait ? input.wait * 1000 + 5000 : 1500);
 		},
 		reserve: (transaction: string, count: number) => request("/_boot/seq/reserve", Range, { transaction, count }),
-		append: (batch: Batch) => request("/_boot/events/append", fenceSchema, batch).pipe(Effect.tap(advance)),
+		append: (batch: Batch) =>
+			request(
+				"/_boot/events/append",
+				fenceSchema,
+				batch,
+				// Boot reroutes the whole event log for a move. Giving up early rolls that back, and the relay's retry
+				// starts it again while every other write waits.
+				batch.events.some((event) => event.type === "topic.moved") ? 60_000 : 1500,
+			).pipe(Effect.tap(advance)),
 		abort: (transaction: string) =>
 			client
 				.execute(
@@ -257,10 +268,14 @@ const make = Effect.gen(function* () {
 					),
 				)
 				.pipe(
-					Effect.timeout("1500 millis"),
 					Effect.flatMap((response) =>
 						Effect.gen(function* () {
 							if (response.status === 204) return;
+							if (response.status === 409) {
+								// Boot no longer holds this reservation, as when it released it and only the reply was lost.
+								yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ReservationMismatch)));
+								return;
+							}
 							if (response.status === 500) {
 								yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(HandlerFailure)));
 								return yield* new KernelError({ code: "boot_handler_failed" });
@@ -268,6 +283,8 @@ const make = Effect.gen(function* () {
 							return yield* new KernelError({ code: "boot_unavailable" });
 						}),
 					),
+					// Covers reading the body too: the caller holds the writer permit.
+					Effect.timeout("1500 millis"),
 					Effect.mapError((error) =>
 						Schema.is(KernelError)(error) ? error : new KernelError({ code: "boot_unavailable" }),
 					),

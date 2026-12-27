@@ -26,15 +26,25 @@ export interface Mutation<A, E, R> {
 export const WriterPermit = Context.Reference<boolean>("comms/server/WriterPermit", { defaultValue: () => false });
 
 /** One writer permit covers the SQL commit and publication. Only confirmed rollback can abort a reservation. */
-export const makeMutate =
-	<RelayError>(
-		sql: SqlClient,
-		crypto: Crypto.Crypto,
-		boot: BootChannel["Service"],
-		relay: Effect.Effect<void, RelayError>,
-		mutex: Semaphore.Semaphore,
-	) =>
-	<A, E, R>(input: Mutation<A, E, R>) =>
+export const makeMutate = <RelayError>(
+	sql: SqlClient,
+	crypto: Crypto.Crypto,
+	boot: BootChannel["Service"],
+	relay: Effect.Effect<void, RelayError>,
+	mutex: Semaphore.Semaphore,
+) => {
+	// A rolled-back reservation whose release boot never acknowledged. Boot refuses every other writer while it
+	// holds one, so the next mutation must release it; otherwise only a restart would.
+	const unreleased = Ref.makeUnsafe<string | null>(null);
+	const releaseEarlier = Effect.gen(function* () {
+		const earlier = yield* Ref.get(unreleased);
+		if (earlier === null) return;
+		// Failing here fails the mutation and keeps the marker. Boot would refuse its reservation anyway, and
+		// recording that one instead would lose the one boot still holds.
+		yield* boot.abort(earlier);
+		yield* Ref.set(unreleased, null);
+	});
+	return <A, E, R>(input: Mutation<A, E, R>) =>
 		Effect.gen(function* () {
 			const probe = Option.getOrNull(yield* Effect.serviceOption(HealthProbe));
 			const enclosing = yield* Effect.serviceOption(sql.transactionService);
@@ -46,6 +56,7 @@ export const makeMutate =
 					if (!probe) yield* assertWriterHealthy;
 					if (input.guard) yield* input.guard;
 					if (!probe) yield* relay;
+					if (!probe) yield* releaseEarlier;
 					const transaction = Buffer.from(yield* crypto.randomBytes(16)).toString("hex");
 					let count = 0;
 					let range: Range | undefined;
@@ -109,8 +120,10 @@ export const makeMutate =
 							return yield* Effect.failCause(result.cause);
 						}
 						if (!probe && count > 0) {
+							yield* Ref.set(unreleased, transaction);
 							yield* boot.reserve(transaction, count);
 							yield* boot.abort(transaction);
+							yield* Ref.set(unreleased, null);
 						}
 						return yield* Effect.failCause(result.cause);
 					}
@@ -119,5 +132,6 @@ export const makeMutate =
 				}).pipe(Effect.uninterruptible, Effect.provideService(WriterPermit, true)),
 			);
 		});
+};
 
 export type Mutate = ReturnType<typeof makeMutate<KernelError | SqlError | Schema.SchemaError>>;

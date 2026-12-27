@@ -54,7 +54,14 @@ const program = Effect.gen(function* () {
 				abort: (transaction) =>
 					Effect.gen(function* () {
 						aborts.push(transaction);
-						yield* events.abort(transaction, epoch).pipe(Effect.mapError(unavailable));
+						if (mode === "release-lost" && aborts.length <= 2) return yield* unavailable();
+						yield* events.abort(transaction, epoch).pipe(
+							// The boot channel treats a reservation boot no longer holds as released.
+							Effect.catch((error) =>
+								"code" in error && error.code === "reservation_mismatch" ? Effect.void : Effect.fail(unavailable()),
+							),
+						);
+						if (mode === "release-reply-lost" && aborts.length === 1) return yield* unavailable();
 					}),
 				append: (batch) =>
 					Effect.gen(function* () {
@@ -372,6 +379,33 @@ const program = Effect.gen(function* () {
 						yield* boot.reserve(first.transaction, first.count);
 						yield* boot.abort(first.transaction);
 					}).pipe(Effect.provide(probeLayer));
+				} else if (mode === "release-lost" || mode === "release-reply-lost") {
+					const failed = yield* mutate({
+						body: (reserve) => reserve(1).pipe(Effect.andThen(Effect.fail(unavailable()))),
+					}).pipe(Effect.result);
+					assert.equal(failed._tag, "Failure");
+					assert.equal((yield* events.state).pending_id, mode === "release-lost" ? reservations[0]?.transaction : null);
+					// Boot refuses other writers while it holds the reservation, so this write must release it first.
+					const write = (value: string) =>
+						mutate({
+							body: (reserve) =>
+								Effect.gen(function* () {
+									const range = yield* reserve(1);
+									yield* sql`INSERT INTO domain VALUES(${value})`;
+									return { outcome: value, events: [event(range.from)] };
+								}),
+						});
+					if (mode === "release-lost") {
+						// A second failed release refuses this write and must not forget which reservation boot holds.
+						assert.equal((yield* write("refused").pipe(Effect.result))._tag, "Failure");
+						assert.equal((yield* events.state).pending_id, reservations[0]?.transaction);
+					}
+					assert.equal(yield* write("next"), "next");
+					const released = aborts.length;
+					assert.equal(yield* write("later"), "later");
+					assert.deepEqual(yield* records(), [{ value: "next" }, { value: "later" }]);
+					assert.equal((yield* events.state).pending_id, null);
+					assert.equal(aborts.length, released);
 				} else if (mode === "recursive") {
 					const result = yield* mutate({
 						body: () =>
