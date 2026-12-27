@@ -225,10 +225,7 @@ export const proxy = Effect.gen(function* () {
 								: null,
 							traffic: yield* child.traffic.state,
 							// Null means no write is pending, so a failed read must not look like it.
-							pending_write_since: yield* events.pendingSince.pipe(
-								Effect.timeout("2 seconds"),
-								Effect.orElseSucceed(() => "unavailable"),
-							),
+							pending_write_since: yield* events.pendingSince.pipe(Effect.orElseSucceed(() => "unavailable")),
 							passkey_origins: yield* auth.passkeyOriginState.pipe(Effect.orElseSucceed(() => null)),
 							last_good: lastGood,
 						}),

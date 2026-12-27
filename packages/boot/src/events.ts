@@ -257,9 +257,10 @@ const make = Effect.fn("Events")(function* (
 		);
 	return {
 		state,
-		/** When the reservation that is holding back every other write was made, or null when there is none. */
+		/** When the reservation that is holding back every other write was made, or null when there is none. Fails when a
+		 * reservation has no record of its start, because null would say that nothing is pending. */
 		pendingSince: sql`SELECT ${jsonInt(sql, sql`events.event`, "at")} AS at FROM seq
-			JOIN events ON events.seq=seq.pending_to+1 WHERE seq.singleton=1 AND seq.pending_id IS NOT NULL`.pipe(
+			LEFT JOIN events ON events.seq=seq.pending_to+1 AND events.type='seq.reserved' WHERE seq.singleton=1 AND seq.pending_id IS NOT NULL`.pipe(
 			decodeRows(Schema.Struct({ at: Schema.Int })),
 			Effect.map((rows) => rows[0]?.at ?? null),
 		),

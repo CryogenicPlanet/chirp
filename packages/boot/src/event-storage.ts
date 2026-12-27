@@ -1,4 +1,4 @@
-import { jsonInt } from "@comms/storage/dialect";
+import { jsonInt, on } from "@comms/storage/dialect";
 import { Cause, Clock, Duration, Effect, FileSystem, Ref, Schema } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { decodeRows } from "./decode-rows.ts";
@@ -39,29 +39,40 @@ const retentionWindow = 1024;
  */
 export const makeRequestRetention = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
-	const scanned = yield* Ref.make(0);
+	// Saved, so a restart does not walk the cleared part of the log again.
+	const progress = "request_records_scanned";
+	const saveProgress = (to: number) =>
+		sql`INSERT INTO settings(${sql("key")},value) VALUES(${progress},${String(to)}) ${on(sql, {
+			sqlite: () => sql`ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			pg: () => sql`ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			mysql: () => sql`AS incoming ON DUPLICATE KEY UPDATE value=incoming.value`,
+		})}`;
 	return Effect.gen(function* () {
+		const saved = yield* sql`SELECT value FROM settings WHERE ${sql("key")}=${progress}`.pipe(
+			decodeRows(Schema.Struct({ value: Schema.NumberFromString })),
+		);
+		let from = saved[0]?.value ?? 0;
 		const cutoff = (yield* Clock.currentTimeMillis) - Duration.toMillis(requestRetention);
 		for (let chunk = 0; chunk < 8; chunk++) {
 			// Boot shares one remote session. A fixed range keeps each statement short even where earlier passes left
 			// millions of deleted rows that the server has not vacuumed yet.
-			const from = yield* Ref.get(scanned);
-			const finished = yield* sql.withTransaction(
+			const next = yield* sql.withTransaction(
 				Effect.gen(function* () {
 					const rows = yield* sql`SELECT published_through FROM seq WHERE singleton=1`.pipe(
 						decodeRows(Schema.Struct({ published_through: Schema.Int })),
 					);
 					const to = Math.min(from + retentionWindow, rows[0]?.published_through ?? 0);
-					if (to <= from) return true;
+					if (to <= from) return null;
 					const requests = sql`seq>${from} AND seq<=${to} AND type='http.request'`;
 					yield* sql`DELETE FROM events WHERE ${requests} AND ${jsonInt(sql, sql`event`, "at")}<${cutoff}`;
 					// Records are written in time order, so the walk waits at the first one that is still recent.
-					if ((yield* sql`SELECT seq FROM events WHERE ${requests} LIMIT 1`).length) return true;
-					yield* Ref.set(scanned, to);
-					return false;
+					if ((yield* sql`SELECT seq FROM events WHERE ${requests} LIMIT 1`).length) return null;
+					yield* saveProgress(to);
+					return to;
 				}),
 			);
-			if (finished) return;
+			if (next === null) return;
+			from = next;
 			yield* Effect.sleep("10 millis");
 		}
 	});

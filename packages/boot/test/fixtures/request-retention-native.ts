@@ -39,6 +39,11 @@ const main = Effect.gen(function* () {
 				const [ddl] = table.run.compile();
 				yield* sql.unsafe(ddl.replace("CREATE TABLE", "CREATE TEMPORARY TABLE"));
 			}
+			yield* sql.unsafe(
+				engine === "pg"
+					? "CREATE TEMPORARY TABLE settings (key text PRIMARY KEY, value text NOT NULL)"
+					: "CREATE TEMPORARY TABLE settings (`key` varchar(255) PRIMARY KEY, value longtext NOT NULL)",
+			);
 			yield* sql`INSERT INTO seq (singleton,${sql("next")},published_through) VALUES(1,1,0)`;
 		} else yield* initializeBootSchema;
 		const now = yield* Clock.currentTimeMillis;
@@ -58,15 +63,14 @@ const main = Effect.gen(function* () {
 		yield* insert(9002, "http.request", 15 * day);
 		yield* sql`UPDATE seq SET published_through=9001`;
 
-		const prune =
-			engine === "sqlite"
-				? yield* makeRequestRetention
-				: yield* Effect.gen(function* () {
-						const storage = yield* makeEventStorage(Effect.die("Local volume cannot measure remote capacity"));
-						yield* storage.admit;
-						assert.deepEqual(yield* storage.status, { status: "unknown", reason: "remote_capacity_unavailable" });
-						return storage.prune;
-					});
+		// Built again before every pass, as after a restart.
+		const prune = Effect.gen(function* () {
+			if (engine === "sqlite") return yield* yield* makeRequestRetention;
+			const storage = yield* makeEventStorage(Effect.die("Local volume cannot measure remote capacity"));
+			yield* storage.admit;
+			assert.deepEqual(yield* storage.status, { status: "unknown", reason: "remote_capacity_unavailable" });
+			return yield* storage.prune;
+		});
 		yield* prune;
 		assert.deepEqual(yield* kept, [1, 8193, 8999, 9000, 9001, 9002]);
 		yield* prune;
