@@ -65,3 +65,43 @@ it("retains nonretryable boot handler failures through mutation, query, backup a
 		});
 	}
 });
+
+it("counts a reservation boot no longer holds as released, and no other refusal", async () => {
+	const abort = (code: string) =>
+		Effect.runPromise(
+			Effect.gen(function* () {
+				return yield* (yield* BootChannel).abort("original").pipe(Effect.result);
+			}).pipe(
+				Effect.provide(
+					layer.pipe(
+						Layer.provide(
+							Layer.succeed(
+								HttpClient.HttpClient,
+								HttpClient.make((request) =>
+									Effect.succeed(
+										HttpClientResponse.fromWeb(request, Response.json({ error: { code } }, { status: 409 })),
+									),
+								),
+							),
+						),
+						Layer.provide(
+							ConfigProvider.layer(
+								ConfigProvider.fromUnknown({
+									WRITER_EPOCH: "epoch",
+									APP_STORE: "file:/unused.db",
+									APP_DATABASE: "/unused.db",
+									GENERATION: "1",
+									STATE: "live",
+									BOOT_URL: "http://localhost",
+									BOOT_SECRET: "secret",
+								}),
+							),
+						),
+					),
+				),
+				Effect.scoped,
+			),
+		);
+	expect((await abort("reservation_mismatch"))._tag).toBe("Success");
+	expect((await abort("stale_attempt"))._tag).toBe("Failure");
+});

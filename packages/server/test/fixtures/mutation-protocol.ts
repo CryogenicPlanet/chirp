@@ -54,8 +54,13 @@ const program = Effect.gen(function* () {
 				abort: (transaction) =>
 					Effect.gen(function* () {
 						aborts.push(transaction);
-						if (mode === "release-lost" && aborts.length === 1) return yield* unavailable();
-						yield* events.abort(transaction, epoch).pipe(Effect.mapError(unavailable));
+						if (mode === "release-lost" && aborts.length <= 2) return yield* unavailable();
+						yield* events.abort(transaction, epoch).pipe(
+							// The boot channel treats a reservation boot no longer holds as released.
+							Effect.catch((error) =>
+								"code" in error && error.code === "reservation_mismatch" ? Effect.void : Effect.fail(unavailable()),
+							),
+						);
 						if (mode === "release-reply-lost" && aborts.length === 1) return yield* unavailable();
 					}),
 				append: (batch) =>
@@ -390,6 +395,11 @@ const program = Effect.gen(function* () {
 									return { outcome: value, events: [event(range.from)] };
 								}),
 						});
+					if (mode === "release-lost") {
+						// A second failed release refuses this write and must not forget which reservation boot holds.
+						assert.equal((yield* write("refused").pipe(Effect.result))._tag, "Failure");
+						assert.equal((yield* events.state).pending_id, reservations[0]?.transaction);
+					}
 					assert.equal(yield* write("next"), "next");
 					const released = aborts.length;
 					assert.equal(yield* write("later"), "later");

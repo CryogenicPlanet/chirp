@@ -29,6 +29,9 @@ export const Batch = Schema.Struct({
 	events: Schema.Array(EventRecord),
 });
 export type Batch = typeof Batch.Type;
+const ReservationMismatch = Schema.Struct({
+	error: Schema.Struct({ code: Schema.Literal("reservation_mismatch") }),
+});
 const HandlerFailure = Schema.Struct({
 	error: Schema.Struct({ code: Schema.Literal("handler_failed"), retriable: Schema.Literal(false) }),
 });
@@ -269,6 +272,11 @@ const make = Effect.gen(function* () {
 					Effect.flatMap((response) =>
 						Effect.gen(function* () {
 							if (response.status === 204) return;
+							if (response.status === 409) {
+								// Boot no longer holds this reservation, as when it released it and only the reply was lost.
+								yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ReservationMismatch)));
+								return;
+							}
 							if (response.status === 500) {
 								yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(HandlerFailure)));
 								return yield* new KernelError({ code: "boot_handler_failed" });
