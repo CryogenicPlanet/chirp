@@ -268,7 +268,6 @@ const make = Effect.gen(function* () {
 					),
 				)
 				.pipe(
-					Effect.timeout("1500 millis"),
 					Effect.flatMap((response) =>
 						Effect.gen(function* () {
 							if (response.status === 204) return;
@@ -284,6 +283,8 @@ const make = Effect.gen(function* () {
 							return yield* new KernelError({ code: "boot_unavailable" });
 						}),
 					),
+					// Covers reading the body too: the caller holds the writer permit.
+					Effect.timeout("1500 millis"),
 					Effect.mapError((error) =>
 						Schema.is(KernelError)(error) ? error : new KernelError({ code: "boot_unavailable" }),
 					),

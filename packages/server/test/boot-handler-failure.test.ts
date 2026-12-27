@@ -67,7 +67,7 @@ it("retains nonretryable boot handler failures through mutation, query, backup a
 });
 
 it("counts a reservation boot no longer holds as released, and no other refusal", async () => {
-	const abort = (code: string) =>
+	const abort = (body: string | ReadableStream) =>
 		Effect.runPromise(
 			Effect.gen(function* () {
 				return yield* (yield* BootChannel).abort("original").pipe(Effect.result);
@@ -78,9 +78,7 @@ it("counts a reservation boot no longer holds as released, and no other refusal"
 							Layer.succeed(
 								HttpClient.HttpClient,
 								HttpClient.make((request) =>
-									Effect.succeed(
-										HttpClientResponse.fromWeb(request, Response.json({ error: { code } }, { status: 409 })),
-									),
+									Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, { status: 409 }))),
 								),
 							),
 						),
@@ -102,6 +100,8 @@ it("counts a reservation boot no longer holds as released, and no other refusal"
 				Effect.scoped,
 			),
 		);
-	expect((await abort("reservation_mismatch"))._tag).toBe("Success");
-	expect((await abort("stale_attempt"))._tag).toBe("Failure");
+	expect((await abort(JSON.stringify({ error: { code: "reservation_mismatch" } })))._tag).toBe("Success");
+	expect((await abort(JSON.stringify({ error: { code: "stale_attempt" } })))._tag).toBe("Failure");
+	// A body that never arrives must not hold the writer permit past the deadline.
+	expect((await abort(new ReadableStream()))._tag).toBe("Failure");
 });
