@@ -178,6 +178,11 @@ export const policy = {
 		message: "The boot channel is temporarily unavailable.",
 		hint: "Retry the unchanged request with the same Idempotency-Key. If it persists, inspect authenticated /_boot/status.",
 	},
+	write_pending: {
+		status: 503,
+		message: "An earlier write still holds the board's only write reservation, so new writes are refused.",
+		hint: "Retry the unchanged request with the same Idempotency-Key. If it lasts more than a minute, pending_write_since in authenticated /_boot/status says when the earlier write began.",
+	},
 	generation_not_live: {
 		status: 503,
 		message: "This generation cannot currently accept the operation.",

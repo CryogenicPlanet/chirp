@@ -14,7 +14,7 @@ This guide describes the current SQLite implementation. Start with authenticated
 
 A signed-in human can read current settings through `GET /_boot/settings`. A human changes them with a fresh passkey assertion; use the Account UI or the schemas in `/.well-known/agent.json`. Each percentage must be greater than zero and less than 100, and their sum must be below 100. Settings use a revision to detect concurrent changes.
 
-There is **no calendar-based event deletion** and no event-retention-days setting. Old settings rows are ignored; retained signed receipts can still replay their historical result without applying that retired setting.
+On SQLite there is **no calendar-based event deletion**. On PostgreSQL and MySQL, where boot cannot measure the server's disk, it deletes `http.request` records older than 14 days, walking at most 8,192 events a minute; it keeps every other event. Deleted rows free space inside the database for reuse, and do not shrink its files. There is no event-retention-days setting. Old settings rows are ignored; retained signed receipts can still replay their historical result without applying that retired setting.
 
 ## Respond to a capacity refusal
 

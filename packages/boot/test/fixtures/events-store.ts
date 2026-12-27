@@ -7,7 +7,18 @@ import { Events, layer as eventsLayer, Batch, EventRecord } from "../../src/even
 import { AppRecovery, layer as recoveryLayer } from "../../src/app-recovery.ts";
 const Input = Schema.Struct({
 	redactions: Schema.optionalKey(Schema.Array(Schema.String)),
-	op: Schema.Literals(["init", "reserve", "append", "abort", "boot", "query", "diagnostics", "recover", "state"]),
+	op: Schema.Literals([
+		"init",
+		"reserve",
+		"append",
+		"abort",
+		"boot",
+		"query",
+		"diagnostics",
+		"recover",
+		"state",
+		"pending",
+	]),
 	epoch: Schema.optionalKey(Schema.String),
 	transaction: Schema.optionalKey(Schema.String),
 	count: Schema.optionalKey(Schema.Int),
@@ -43,6 +54,8 @@ const main = Effect.gen(function* () {
 					return "ok";
 				case "state":
 					return yield* events.state;
+				case "pending":
+					return yield* events.pendingSince;
 				case "reserve":
 					return yield* events.reserve(input.transaction ?? "tx", input.count ?? 1, input.epoch ?? "attempt");
 				case "abort":

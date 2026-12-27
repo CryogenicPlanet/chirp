@@ -45,7 +45,7 @@ const routes = [
 		"get",
 		["/_boot/status"],
 		"fs",
-		"Child state, recovery diagnostics, traffic state, revision (the commit this image was built from, or null), and passkey_origins: whether stored passkeys belong to allowed origins, with the mismatch and recovery steps. Human session or fs-scoped bearer.",
+		'Child state, recovery diagnostics, traffic state, revision (the commit this image was built from, or null), pending_write_since: when the write now holding the board\'s only sequence reservation began (epoch milliseconds, null when none, "unavailable" when unreadable), and passkey_origins: whether stored passkeys belong to allowed origins, with the mismatch and recovery steps. Human session or fs-scoped bearer.',
 	],
 	[
 		"get",

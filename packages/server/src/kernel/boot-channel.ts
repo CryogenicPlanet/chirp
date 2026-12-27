@@ -32,6 +32,9 @@ export type Batch = typeof Batch.Type;
 const ReservationMismatch = Schema.Struct({
 	error: Schema.Struct({ code: Schema.Literal("reservation_mismatch") }),
 });
+const WritePending = Schema.Struct({
+	error: Schema.Struct({ code: Schema.Literal("publication_pending") }),
+});
 const HandlerFailure = Schema.Struct({
 	error: Schema.Struct({ code: Schema.Literal("handler_failed"), retriable: Schema.Literal(false) }),
 });
@@ -159,6 +162,10 @@ const make = Effect.gen(function* () {
 					),
 				);
 				return yield* new KernelError({ code: refusal.error.code });
+			}
+			if (response.status === 409 && path === "/_boot/seq/reserve") {
+				yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(WritePending)));
+				return yield* new KernelError({ code: "write_pending" });
 			}
 			if (response.status !== 200) return yield* new KernelError({ code: "boot_unavailable" });
 			return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema)));

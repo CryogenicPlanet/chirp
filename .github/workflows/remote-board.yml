@@ -45,3 +45,5 @@ jobs:
         run: bash scripts/remote-tls-acceptance.sh '${{ matrix.engine }}' comms:remote-board
       - name: Exercise board against native database
         run: bash scripts/remote-board-acceptance.sh '${{ matrix.engine }}' comms:remote-board
+      - name: Delete old request records in a native database
+        run: bash scripts/request-retention-acceptance.sh '${{ matrix.engine }}'

@@ -55,6 +55,7 @@ it("holds higher boot events behind an exact batch, preserves paging cursors, an
 		_tag: "Failure",
 		failure: { code: "publication_pending" },
 	});
+	expect(await app.run({ op: "pending" })).toEqual({ _tag: "Success", success: expect.any(Number) });
 	await app.run({ op: "boot", event: { ...event(999), type: "generation.live", actor: "boot" } });
 	expect(await app.run({ op: "query", since: 0 })).toMatchObject({ success: { items: [], cursor: 0 } });
 	const batch = { transaction: "tx", from: 1, to: 2, events: [event(1), event(2)] };
@@ -64,6 +65,7 @@ it("holds higher boot events behind an exact batch, preserves paging cursors, an
 	});
 	expect(await app.run({ op: "append", epoch: "wrong", batch })).toMatchObject({ _tag: "Failure" });
 	expect(await app.run({ op: "append", batch })).toMatchObject({ success: { published_through: 4 } });
+	expect(await app.run({ op: "pending" })).toEqual({ _tag: "Success", success: null });
 	expect(await app.run({ op: "query", since: 0, limit: 1 })).toMatchObject({
 		success: { items: [event(1)], cursor: 1 },
 	});

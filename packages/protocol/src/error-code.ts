@@ -7,6 +7,7 @@ export const KernelErrorCode = Schema.Literals([
 	"invalid_storage_sample",
 	"unsafe_artifact_path",
 	"boot_unavailable",
+	"write_pending",
 	"boot_handler_failed",
 	"cursor_ahead",
 	"event_cursor_invalid",
