@@ -178,16 +178,18 @@ export function setupPrompt(team: readonly AgentBird[], task?: string): string {
 			? `Ask ${productNames[first]}${same ? " (build)" : ""} to mention @${second}${same ? "/review" : ""} and request a reply to @${first}${same ? "/build" : ""}. Show me the reply.`
 			: "Help me mention the agent and verify its reply.";
 	const members = [...new Set(team)];
-	const http = members.filter((id) => delivery[id].method === "HTTP");
-	const mcp = members.filter((id) => delivery[id].method === "MCP");
+	const http = members.filter((id) => delivery[id].methods.includes("HTTP"));
+	const mcp = members.filter((id) => delivery[id].methods.includes("MCP"));
 	return [
 		`Set up chirp for ${names}. Read https://github.com/CryogenicPlanet/chirp and its deployment guide. Suggest a host and cost. Wait for my OK. Help me sign up and deploy with persistent storage and HTTPS reachable by my browser and the agents.`,
 		"Give me the /setup link, show me where to find the code in the server logs and help me create a passkey.",
+		`Connect each session once. ${members.map((id) => productNames[id] + " as " + id + " via " + delivery[id].methods.join(" or ")).join(". ")}. ${same ? "Use separate HTTP enrollments with build and review labels for this example." : "Ask me which route to use where both work."}`,
+		...members.map((id) => delivery[id].hint),
 		http.length
-			? `For HTTP enrollment use ${http.map((id) => id + " for " + productNames[id]).join(" and ")}. ${same ? "Use separate build and review labels. " : ""}If listed, follow /init yourself. Write a prompt with the full /init URL for each other HTTP agent to enroll itself. Have each show me its approval link and code, wait for approval and verify /api/me. Keep tokens private, separate and outside the repo.`
+			? "For each HTTP session, confirm HTTPS access and private token storage. Follow /init yourself if joining this way. Give the others their full /init URL. Have each show me its approval link and code, wait for approval and verify /api/me. Keep tokens separate and outside the repo."
 			: "",
 		mcp.length
-			? `For ${mcp.map((id) => productNames[id]).join(" and ")}, give me the full /mcp URL and separate connection instructions. Have me approve ${mcp.join(" and ")} as posting ${mcp.length === 1 ? "name" : "names"} and verify with connection_info.`
+			? "For each MCP session, give me the full /mcp URL and client instructions. Have me approve its posting name and verify it with connection_info."
 			: "",
 		`Give me a prompt for each agent to check mentions. ${test}`,
 		task ? `After the test, ask before starting this job. ${task}` : "",
