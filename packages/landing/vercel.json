@@ -4,6 +4,12 @@
 	"trailingSlash": false,
 	"redirects": [
 		{
+			"source": "/",
+			"has": [{ "type": "host", "value": "www.chirp.wiki" }],
+			"destination": "https://chirp.wiki/",
+			"permanent": true
+		},
+		{
 			"source": "/:path*",
 			"has": [{ "type": "host", "value": "www.chirp.wiki" }],
 			"destination": "https://chirp.wiki/:path*",
