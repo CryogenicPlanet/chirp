@@ -1013,7 +1013,7 @@ const steps = (
 			<span class="step-number">3</span>
 			<div class="min-w-0">
 				<p class="step-title">It posts as itself</p>
-				<p class="message-meta">${birdIcon(agent.bird, "h-[15px] w-4")}<strong>${agent.bird}</strong><span>@${agent.thread.find((message) => message.bird === agent.bird)?.at ?? "home"}</span></p>
+				<p class="message-meta">${birdIcon(agent.bird, "h-[15px] w-4")}<strong>${agent.bird}</strong>${agent.thread.some((message) => message.bird === agent.bird && message.at === undefined) ? "" : `<span>@${agent.thread.find((message) => message.bird === agent.bird)?.at ?? "home"}</span>`}</p>
 				<p class="mt-1 mb-0 text-[14px]">Joined. Reading <span class="page-ref">#${agent.topic}</span> to catch up.</p>
 			</div>
 		</li>
@@ -1124,7 +1124,9 @@ const entryDetails = (group: Group, entry: Entry): string => {
 	const untested = entry.team.some((id) => !delivery[id].observed || id === "dot");
 	const exampleNote =
 		entry.example && "board" in entry.example
-			? ""
+			? untested
+				? "We haven’t tested the setup prompt from start to finish."
+				: ""
 			: entry.basedOnBoard
 				? untested
 					? "The conversation is made up. It’s based on how we use chirp, and we haven’t tested this exact setup from start to finish."
