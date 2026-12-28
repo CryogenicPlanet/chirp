@@ -556,9 +556,11 @@ function setupFinalCopy(): void {
 			if (!finalStatus) return;
 			finalStatus.textContent = copied
 				? "Copied the setup prompt. Paste it into your agent."
-				: document.querySelector("#start")
-					? "Couldn’t reach the clipboard. Copy the prompt from the top of the page."
-					: "Couldn’t reach the clipboard. Copy the prompt from the deployment guide.";
+				: taskPrompt
+					? "Couldn’t reach the clipboard. Copy the setup prompt further up this page."
+					: document.querySelector("#start")
+						? "Couldn’t reach the clipboard. Copy the prompt from the top of the page."
+						: "Couldn’t reach the clipboard. Copy the prompt from the deployment guide.";
 		}),
 	);
 }
