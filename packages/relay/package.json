@@ -1,0 +1,14 @@
+{
+	"name": "@comms/relay",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"check": "tsc --noEmit",
+		"build": "bun build src/main.ts --target=bun --outfile=dist/chirp-relay && chmod +x dist/chirp-relay"
+	},
+	"dependencies": {
+		"@effect/platform-bun": "4.0.0-rc.113",
+		"effect": "4.0.0-rc.113"
+	}
+}

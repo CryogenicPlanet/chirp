@@ -1,0 +1,248 @@
+#!/usr/bin/env bun
+import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { Clock, Config, Console, Effect, FileSystem, Layer, Schema, Semaphore } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
+import { board, enroll, files } from "./board.ts";
+import { looksSecret } from "./route.ts";
+import { ack, advance, claim, handle, live, session, State, type Session } from "./sessions.ts";
+
+const Entry = Schema.Struct({
+	pid: Schema.Int,
+	sessionId: Schema.String,
+	name: Schema.String,
+	cwd: Schema.String,
+	startedAt: Schema.Int,
+});
+const registry = (fs: FileSystem.FileSystem, dir: string, known: readonly Session[] = []) =>
+	Effect.gen(function* () {
+		const names = (yield* fs.exists(dir)) ? yield* fs.readDirectory(dir) : [];
+		const rows = yield* Effect.forEach(
+			names.filter((name) => /^\d+\.json$/.test(name)),
+			(name) =>
+				Effect.gen(function* () {
+					const e = yield* Schema.decodeEffect(Schema.fromJsonString(Entry))(
+						yield* fs.readFileString(dir + "/" + name),
+					);
+					if (
+						name !== e.pid + ".json" ||
+						e.pid <= 0 ||
+						!/^[0-9a-f-]{36}$/i.test(e.sessionId) ||
+						!handle(e.name) ||
+						looksSecret(e.name) ||
+						looksSecret(handle(e.name))
+					)
+						return;
+					return { ...session(e.sessionId, e.name, e.cwd.split("/").at(-1) ?? "", e.pid, e.startedAt), name: e.name };
+				}).pipe(
+					Effect.catch((error) =>
+						known.some((s) => name === s.pid + ".json" && running(s.pid)) ? Effect.fail(error) : Effect.void,
+					),
+				),
+		);
+		return rows.filter((row) => row !== undefined);
+	});
+function running(pid: number) {
+	try {
+		return process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+}
+
+const Command = Schema.Union([
+	Schema.Struct({ sid: Schema.String, action: Schema.Literal("ack"), seqs: Schema.Array(Schema.Int) }),
+	Schema.Struct({ sid: Schema.String, action: Schema.Literals(["claim", "unclaim"]), topic: Schema.String }),
+	Schema.Struct({ sid: Schema.String, action: Schema.Literal("mirror"), to: Schema.String, text: Schema.String }),
+	Schema.Struct({
+		sid: Schema.String,
+		action: Schema.Literals(["post", "reply"]),
+		target: Schema.String,
+		text: Schema.String,
+	}),
+]);
+const serve = Effect.fn(function* (
+	store: Effect.Success<ReturnType<typeof files>>,
+	socket: string,
+	registryDir: string,
+	mirror: boolean,
+) {
+	const fs = yield* FileSystem.FileSystem;
+	// Bind before reading credentials. A second relay must never unlink a live socket or rotate its tokens.
+	let respond: (req: Request) => Promise<Response> = () => Promise.resolve(new Response(null, { status: 503 }));
+	yield* Effect.acquireRelease(
+		Effect.try(() => Bun.serve({ unix: socket, fetch: (req) => respond(req) })).pipe(
+			Effect.mapError(() => "Cannot bind socket. Check path length and whether a relay is running."),
+		),
+		(s) => Effect.promise(() => s.stop(true)),
+	);
+	yield* fs.chmod(socket, 0o600);
+	const client = yield* board(store);
+	const entries = registry(fs, registryDir);
+	let state: State = (yield* store.exists("state.json"))
+		? yield* store.read("state.json", State)
+		: { cursor: (yield* client.page(undefined, 1)).cursor, sessions: [], queue: [] };
+	const lock = yield* Semaphore.make(1);
+	const save = Effect.fn(function* (next: State) {
+		yield* store.save("state.json", next);
+		state = next;
+	});
+	yield* save(state);
+	const active = (rows: readonly Session[]) =>
+		state.sessions.flatMap((s) => {
+			const row = rows.find((e) => e.sid === s.sid);
+			return row && live(s, row, running(s.pid)) ? [{ ...s, handle: row.handle, folder: row.folder }] : [];
+		});
+	const update = (s: Session) =>
+		save({ ...state, sessions: [...state.sessions.filter((old) => old.sid !== s.sid), s] });
+	const json = (value: unknown, status = 200) => Response.json(value, { status });
+	const handleRequest = Effect.fn(function* (req: Request) {
+		const url = new URL(req.url);
+		const rows = yield* entries;
+		if (req.method === "GET" && url.pathname === "/status")
+			return json({
+				cursor: state.cursor,
+				handles: active(rows).map((s) => s.handle),
+				queued: state.queue.length,
+				mirror,
+			});
+		if (req.method === "GET" && url.pathname === "/next") {
+			const entry = rows.find((e) => e.sid === url.searchParams.get("sid"));
+			if (!entry || !running(entry.pid)) return json({}, 404);
+			const { name: _name, ...current } = entry;
+			return yield* lock.withPermit(
+				Effect.gen(function* () {
+					const old = state.sessions.find((s) => s.sid === current.sid);
+					if (!old || !live(current, old, true) || old.handle !== current.handle || old.folder !== current.folder)
+						yield* update({ ...current, posted: old?.posted ?? [], claims: old?.claims ?? [] });
+					return json({
+						handle: current.handle,
+						mirror,
+						items: state.queue.filter((d) => d.sid === current.sid).slice(0, 5),
+					});
+				}),
+			);
+		}
+		if (req.method !== "POST") return json({}, 404);
+		const input = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(yield* Effect.tryPromise(() => req.json()));
+		const cmd = yield* Schema.decodeUnknownEffect(Command)({ ...input, action: url.pathname.slice(1) });
+		const s = active(rows).find((e) => e.sid === cmd.sid);
+		if (!s) return json({}, 403);
+		if (cmd.action === "ack")
+			return yield* lock
+				.withPermit(Effect.suspend(() => save(ack(state, s.sid, cmd.seqs))))
+				.pipe(Effect.as(json({ ok: true })));
+		if ("topic" in cmd) {
+			return yield* lock.withPermit(
+				Effect.gen(function* () {
+					const current = state.sessions.find((e) => e.sid === s.sid);
+					if (!current) return json({}, 403);
+					yield* update(claim(current, cmd.topic, cmd.action === "claim" ? yield* Clock.currentTimeMillis : null));
+					return json({ ok: true });
+				}),
+			);
+		}
+		if (cmd.action === "mirror" && !mirror) return json({ mirrored: false });
+		if (!cmd.text.trim() || looksSecret(cmd.text) || looksSecret(s.handle)) return json({}, 422);
+		const meta = { sid: s.sid, session: s.handle };
+		if (cmd.action === "mirror") {
+			const matches = rows.filter((e) => e.sid === cmd.to || e.name === cmd.to);
+			const target = matches[0];
+			if (matches.length !== 1 || !target || target.sid === s.sid || !active(rows).some((e) => e.sid === target.sid))
+				return json({ mirrored: false });
+			yield* client.post({
+				topic: "sessions",
+				body: s.handle + " → " + target.handle + "\n" + cmd.text,
+				meta: { ...meta, mirror: true },
+			});
+			return json({ mirrored: true });
+		}
+		if (cmd.action === "post") {
+			if (looksSecret(cmd.target)) return json({}, 422);
+			return json(yield* client.post({ topic: cmd.target, body: cmd.text, meta }));
+		}
+		const seq = Number(cmd.target);
+		if (!Number.isSafeInteger(seq) || seq <= 0) return json({}, 400);
+		const parent = (yield* client.page(seq - 1, 1)).items[0];
+		if (parent?.seq !== seq) return json({}, 404);
+		return json(yield* client.post({ topic: parent.topic, body: cmd.text, meta: { ...meta, reply_to: seq } }));
+	});
+	const run = Effect.runPromiseWith(yield* Effect.context<never>());
+	respond = (req) => run(handleRequest(req).pipe(Effect.catchCause(() => Effect.succeed(json({}, 502)))));
+	yield* Console.log("Relay ready");
+	// Board waits exclude the reader's own posts. A plain forward read also sees replies between sessions.
+	const poll = Effect.gen(function* () {
+		const page = yield* client.page(state.cursor);
+		if (page.cursor !== state.cursor) {
+			yield* lock.withPermit(
+				Effect.gen(function* () {
+					// A registry file can be mid-write. Keep the old cursor until registered readers are identifiable.
+					const rows = yield* registry(fs, registryDir, state.sessions);
+					yield* save(
+						advance(state, page.items, page.cursor, active(rows), client.family, client.routes, client.label),
+					);
+				}),
+			);
+		}
+		if (page.items.length < 50) yield* Effect.sleep("2 seconds");
+	});
+	return yield* Effect.forever(
+		poll.pipe(
+			Effect.catch((e) =>
+				Console.error(typeof e === "string" ? e : "Board read or state update failed. Retrying.").pipe(
+					Effect.andThen(Effect.sleep("5 seconds")),
+				),
+			),
+		),
+	);
+});
+
+const main = Effect.gen(function* () {
+	const home = yield* Config.String("HOME");
+	const dir = yield* Config.String("CHIRP_DIR").pipe(Config.withDefault(home + "/.chirp-relay"));
+	const socket = dir + "/relay.sock";
+	const [cmd, target, text] = Bun.argv.slice(2);
+	if (cmd === "enroll" && target) return yield* enroll(yield* files(dir), target.replace(/\/$/, ""), text ?? "desktop");
+	if (cmd === "serve") {
+		const config = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(Config.withDefault(home + "/.claude"));
+		return yield* serve(yield* files(dir), socket, config + "/sessions", target === "--mirror");
+	}
+	if (!cmd || !["status", "post", "reply", "claim", "unclaim"].includes(cmd))
+		return yield* Effect.fail(
+			"Use enroll URL [label], serve [--mirror], status, post TOPIC TEXT, reply SEQ TEXT, or (un)claim TOPIC",
+		);
+	const url = "http://relay/" + cmd;
+	const sid = yield* Config.String("CLAUDE_CODE_SESSION_ID").pipe(Config.withDefault(""));
+	const request =
+		cmd === "status"
+			? HttpClientRequest.get(url)
+			: HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(url), { sid, target, topic: target, text });
+	const client = yield* HttpClient.HttpClient;
+	const options = { unix: socket, redirect: "error" as const };
+	const response = yield* client.execute(request).pipe(Effect.provideService(FetchHttpClient.RequestInit, options));
+	if (response.status !== 200)
+		return yield* Effect.fail(
+			response.status === 422 ? "Possible secret or empty text. Write refused." : "Relay HTTP " + response.status,
+		);
+	const result = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(yield* response.json);
+	yield* Console.log(
+		typeof result.seq === "number"
+			? "#" + result.seq
+			: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))(result),
+	);
+});
+main.pipe(
+	Effect.scoped,
+	Effect.provide(Layer.merge(BunServices.layer, FetchHttpClient.layer)),
+	Effect.catchCause((cause) =>
+		Effect.gen(function* () {
+			const error = cause.reasons.find((r) => r._tag === "Fail");
+			yield* Console.error(
+				error?._tag === "Fail" && typeof error.error === "string"
+					? error.error
+					: "Relay unavailable. Check configuration, permissions, enrollment and connectivity.",
+			);
+			process.exitCode = 1;
+		}),
+	),
+	BunRuntime.runMain,
+);

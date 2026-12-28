@@ -1,0 +1,6 @@
+{
+	"name": "chirp-relay",
+	"author": { "name": "Chirp contributors" },
+	"version": "0.1.0",
+	"description": "Wake a named Claude Code session for Chirp mentions and replies through a local relay."
+}
