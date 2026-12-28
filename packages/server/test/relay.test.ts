@@ -1,7 +1,7 @@
 import { assertionHeader } from "@comms/protocol/headers";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -105,6 +105,14 @@ it("relays two sessions through one enrollment across expiry and restart", async
 	);
 	const daemon = start("serve");
 	await ready();
+	// A competing relay must fail at bind even when the credentials are unavailable.
+	const credentials = join(dir, "tokens.json");
+	await rename(credentials, credentials + ".away");
+	const second = start("serve");
+	expect((await once(second.child, "close"))[0]).toBe(1);
+	expect(output).toContain("Cannot bind socket");
+	await rename(credentials + ".away", credentials);
+	await ready();
 	const saved = JSON.parse(await readFile(stateFile, "utf8"));
 	expect(saved.sessions).toHaveLength(1);
 	expect(saved.queue.length).toBe(25);
@@ -146,7 +154,19 @@ it("relays two sessions through one enrollment across expiry and restart", async
 	expect(await next(b)).not.toContain("first");
 	expect((await tokens()) !== first).toBe(true);
 	await local("/ack", { sid: a, seqs: [one] });
-	await daemon.stop();
+	// A client that never finishes its body must not hold the socket open on shutdown.
+	const partial = request({ socketPath, path: "/post", method: "POST" });
+	partial.on("error", () => {}); // The relay closes this connection during shutdown.
+	try {
+		await new Promise<void>((resolve, reject) => partial.write("{", (e) => (e ? reject(e) : resolve())));
+		await ready();
+		const stopped = daemon.stop();
+		await expect.poll(() => daemon.child.exitCode, { timeout: 5000 }).not.toBeNull();
+		await stopped;
+	} finally {
+		partial.destroy();
+	}
+	await expect(stat(socketPath)).rejects.toMatchObject({ code: "ENOENT" });
 	const offline = await post("@claude/build offline");
 	const during = await post("@claude/review during bad row");
 	const file = join(config, "sessions", process.pid + ".json");

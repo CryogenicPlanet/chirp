@@ -1,7 +1,13 @@
 #!/usr/bin/env bun
-import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Clock, Config, Console, Effect, FileSystem, Layer, Schema, Semaphore } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
+import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun";
+import { Cause, Clock, Config, Console, Effect, FileSystem, Layer, Schema, Semaphore, Stdio } from "effect";
+import {
+	FetchHttpClient,
+	HttpClient,
+	HttpClientRequest,
+	HttpServerRequest,
+	HttpServerResponse,
+} from "effect/unstable/http";
 import { board, enroll, files } from "./board.ts";
 import { looksSecret } from "./route.ts";
 import { ack, advance, claim, expired, handle, live, retain, session, State, type Session } from "./sessions.ts";
@@ -39,6 +45,7 @@ const registry = (fs: FileSystem.FileSystem, dir: string) =>
 		);
 		return rows.filter((row) => row !== undefined);
 	});
+// Effect's child process handles cannot probe an unrelated Claude process.
 function running(pid: number) {
 	try {
 		return process.kill(pid, 0);
@@ -66,13 +73,13 @@ const serve = Effect.fn(function* (
 ) {
 	const fs = yield* FileSystem.FileSystem;
 	// Bind before reading credentials. A second relay must never unlink a live socket or rotate its tokens.
-	let respond: (req: Request) => Promise<Response> = () => Promise.resolve(new Response(null, { status: 503 }));
-	yield* Effect.acquireRelease(
-		Effect.try(() => Bun.serve({ unix: socket, fetch: (req) => respond(req) })).pipe(
-			Effect.mapError(() => "Cannot bind socket. Check path length and whether a relay is running."),
-		),
-		(s) => Effect.promise(() => s.stop(true)),
+	const server = yield* BunHttpServer.make({ unix: socket, gracefulShutdownTimeout: "1 second" }).pipe(
+		Effect.catchCause(() => Effect.fail("Cannot bind socket. Check path length and whether a relay is running.")),
 	);
+	// Keep one request scope so shutdown can stop an incomplete request after the drain timeout.
+	let app: Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest> =
+		Effect.succeed(HttpServerResponse.empty({ status: 503 }));
+	yield* server.serve(Effect.suspend(() => app));
 	yield* fs.chmod(socket, 0o600);
 	const client = yield* board(store);
 	const entries = registry(fs, registryDir);
@@ -94,9 +101,10 @@ const serve = Effect.fn(function* (
 		});
 	const update = (s: Session) =>
 		save({ ...state, sessions: [...state.sessions.filter((old) => old.sid !== s.sid), s] });
-	const json = (value: unknown, status = 200) => Response.json(value, { status });
-	const handleRequest = Effect.fn(function* (req: Request) {
-		const url = new URL(req.url);
+	const json = (value: unknown, status = 200) => HttpServerResponse.jsonUnsafe(value, { status });
+	const handleRequest = Effect.gen(function* () {
+		const req = yield* HttpServerRequest.HttpServerRequest;
+		const url = new URL(req.url, "http://relay");
 		const rows = yield* entries;
 		if (req.method === "GET" && url.pathname === "/status")
 			return json({
@@ -131,7 +139,7 @@ const serve = Effect.fn(function* (
 			);
 		}
 		if (req.method !== "POST") return json({}, 404);
-		const input = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(yield* Effect.tryPromise(() => req.json()));
+		const input = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(yield* req.json);
 		const cmd = yield* Schema.decodeUnknownEffect(Command)({ ...input, action: url.pathname.slice(1) });
 		// An accepted turn may finish after /clear. The receipt belongs to its original queue.
 		if (cmd.action === "ack")
@@ -175,8 +183,7 @@ const serve = Effect.fn(function* (
 		if (parent?.seq !== seq) return json({}, 404);
 		return json(yield* client.post({ topic: parent.topic, body: cmd.text, meta: { ...meta, reply_to: seq } }));
 	});
-	const run = Effect.runPromiseWith(yield* Effect.context<never>());
-	respond = (req) => run(handleRequest(req).pipe(Effect.catchCause(() => Effect.succeed(json({}, 502)))));
+	app = handleRequest.pipe(Effect.catchCause(() => Effect.succeed(json({}, 502))));
 	yield* Console.log("Relay ready");
 	// Board waits exclude the reader's own posts. A plain forward read also sees replies between sessions.
 	const poll = Effect.gen(function* () {
@@ -220,7 +227,7 @@ const main = Effect.gen(function* () {
 	const home = yield* Config.String("HOME");
 	const dir = yield* Config.String("CHIRP_DIR").pipe(Config.withDefault(home + "/.chirp-relay"));
 	const socket = dir + "/relay.sock";
-	const [cmd, target, text] = Bun.argv.slice(2);
+	const [cmd, target, text] = yield* (yield* Stdio.Stdio).args;
 	if (cmd === "enroll" && target) return yield* enroll(yield* files(dir), target.replace(/\/$/, ""), text ?? "desktop");
 	if (cmd === "serve") {
 		const config = yield* Config.String("CLAUDE_CONFIG_DIR").pipe(Config.withDefault(home + "/.claude"));
@@ -253,16 +260,14 @@ const main = Effect.gen(function* () {
 main.pipe(
 	Effect.scoped,
 	Effect.provide(Layer.merge(BunServices.layer, FetchHttpClient.layer)),
-	Effect.catchCause((cause) =>
-		Effect.gen(function* () {
-			const error = cause.reasons.find((r) => r._tag === "Fail");
-			yield* Console.error(
-				error?._tag === "Fail" && typeof error.error === "string"
-					? error.error
-					: "Relay unavailable. Check configuration, permissions, enrollment and connectivity.",
-			);
-			process.exitCode = 1;
-		}),
-	),
-	BunRuntime.runMain,
+	Effect.tapCause((cause) => {
+		if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+		const error = cause.reasons.find(Cause.isFailReason);
+		return Console.error(
+			typeof error?.error === "string"
+				? error.error
+				: "Relay unavailable. Check configuration, permissions, enrollment and connectivity.",
+		);
+	}),
+	BunRuntime.runMain({ disableErrorReporting: true }),
 );

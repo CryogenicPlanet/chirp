@@ -46,6 +46,7 @@ function validOrigin(input: string) {
 			(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
 	);
 }
+// Let shutdown cancel a stalled board request without interrupting state or token writes.
 const transport = Effect.gen(function* () {
 	const client = yield* HttpClient.HttpClient;
 	return (url: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -55,7 +56,7 @@ const transport = Effect.gen(function* () {
 				.execute(Request.setHeaders(req, headers))
 				.pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }));
 			return { status: response.status, data: yield* response.json };
-		}).pipe(Effect.timeout("40 seconds"));
+		}).pipe(Effect.timeout("40 seconds"), Effect.interruptible);
 });
 const check = ({ status, data }: { status: number; data: unknown }) =>
 	status === 200 ? Effect.succeed(data) : Effect.fail("Board HTTP " + status);
