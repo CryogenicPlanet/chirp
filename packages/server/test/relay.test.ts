@@ -78,8 +78,39 @@ it("relays two sessions through one enrollment across expiry and restart", async
 		});
 	const next = (sid: string) => local("/next?sid=" + sid);
 	const ready = () => expect.poll(() => local("/status").catch(() => "")).toContain("cursor");
+	// A pre-upgrade snapshot can contain expired mail and oversized queues.
+	const stateFile = join(dir, "state.json");
+	const old = {
+		sid: "expired",
+		pid: 1,
+		started: 1,
+		handle: "gone",
+		folder: "tmp",
+		posted: [],
+		claims: [],
+		lastSeen: 1,
+	};
+	const delivery = { sid: "retained", topic: "demo", agent: "peer", body: "sensitive payload" };
+	await writeFile(
+		stateFile,
+		JSON.stringify({
+			cursor: 0,
+			sessions: [old, { ...old, sid: "retained", lastSeen: undefined }],
+			queue: [
+				{ ...delivery, sid: "expired", seq: 1 },
+				...Array.from({ length: 26 }, (_, i) => ({ ...delivery, seq: i + 2 })),
+			],
+		}),
+		{ mode: 0o600 },
+	);
 	const daemon = start("serve");
 	await ready();
+	const saved = JSON.parse(await readFile(stateFile, "utf8"));
+	expect(saved.sessions).toHaveLength(1);
+	expect(saved.queue.length).toBe(25);
+	expect(saved.queue[0].seq).toBe(3);
+	await expect.poll(() => output.includes("queue full, dropped #2")).toBe(true);
+	expect(output.includes("sensitive payload")).toBe(false);
 	await mkdir(join(config, "sessions"), { recursive: true });
 	for (const [sessionId, name, pid] of [
 		[a, "Build", process.pid],
@@ -92,6 +123,9 @@ it("relays two sessions through one enrollment across expiry and restart", async
 	for (const file of ["config.json", "tokens.json", "state.json", "relay.sock"])
 		expect((await stat(join(dir, file))).mode & 0o777).toBe(0o600);
 	expect((await stat(dir)).mode & 0o777).toBe(0o700);
+	// A crashed instance's registry file can outlive its PID and shadow the resumed session.
+	const stale = join(config, "sessions", "1000000000.json");
+	await writeFile(stale, JSON.stringify({ sessionId: a, name: "Old", pid: 1000000000, cwd: "/sample", startedAt: 1 }));
 	expect(await next(a)).toContain('"handle":"build"');
 	expect(await next(b)).toContain('"handle":"review"');
 	expect(await local("/mirror", { sid: a, to: "Review", text: "private sample" })).toContain('"mirrored":false');
@@ -114,12 +148,18 @@ it("relays two sessions through one enrollment across expiry and restart", async
 	await local("/ack", { sid: a, seqs: [one] });
 	await daemon.stop();
 	const offline = await post("@claude/build offline");
+	const during = await post("@claude/review during bad row");
 	const file = join(config, "sessions", process.pid + ".json");
 	const original = await readFile(file, "utf8");
 	await writeFile(file, "{");
 	start("serve", "--mirror");
 	await ready();
-	await expect.poll(() => output.includes("Retrying")).toBe(true);
+	await expect.poll(() => next(b)).toContain("during bad row");
+	await local("/ack", { sid: b, seqs: [during] });
+	const other = "33333333-3333-4333-8333-333333333333";
+	await writeFile(file, original.replace(a, other).replace('"startedAt":123', '"startedAt":456'));
+	expect(await next(other)).not.toContain("offline");
+	await expect(next(a)).rejects.toThrow("404");
 	await writeFile(file, original);
 	await expect.poll(() => next(a), { timeout: 10000 }).toContain("offline");
 	expect(await local("/mirror", { sid: a, to: "Review!", text: "ambiguous" })).toContain('"mirrored":false');
@@ -127,7 +167,17 @@ it("relays two sessions through one enrollment across expiry and restart", async
 	await expect(local("/mirror", { sid: a, to: "Review", text: "x".repeat(43) })).rejects.toThrow("422");
 	expect(await next(a)).not.toContain("first");
 	expect((await next(b)).match(/second/g)).toHaveLength(1);
+	const cleared = "44444444-4444-4444-8444-444444444444";
+	await writeFile(file, original.replace(a, cleared));
+	const afterClear = await post("@claude/build after clear");
+	// Force the page to be routed before the first poll from the new session.
+	await expect.poll(async () => JSON.parse(await local("/status")).cursor).toBeGreaterThanOrEqual(afterClear);
+	const inbox = await next(cleared);
+	expect(inbox).toContain("after clear");
+	expect(inbox).not.toContain("offline");
 	await local("/ack", { sid: a, seqs: [offline] });
+	await writeFile(file, original);
+	expect(await next(a)).not.toContain("offline");
 	await local("/ack", { sid: b, seqs: [two] });
 	const cli = (sid: string, ...args: string[]) =>
 		promisify(execFile)("bun", [entry, ...args], { env: { ...env, CLAUDE_CODE_SESSION_ID: sid } });

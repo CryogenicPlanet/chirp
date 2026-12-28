@@ -4,7 +4,7 @@ import { Clock, Config, Console, Effect, FileSystem, Layer, Schema, Semaphore } 
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { board, enroll, files } from "./board.ts";
 import { looksSecret } from "./route.ts";
-import { ack, advance, claim, handle, live, session, State, type Session } from "./sessions.ts";
+import { ack, advance, claim, expired, handle, live, retain, session, State, type Session } from "./sessions.ts";
 
 const Entry = Schema.Struct({
 	pid: Schema.Int,
@@ -13,9 +13,10 @@ const Entry = Schema.Struct({
 	cwd: Schema.String,
 	startedAt: Schema.Int,
 });
-const registry = (fs: FileSystem.FileSystem, dir: string, known: readonly Session[] = []) =>
+const registry = (fs: FileSystem.FileSystem, dir: string) =>
 	Effect.gen(function* () {
 		const names = (yield* fs.exists(dir)) ? yield* fs.readDirectory(dir) : [];
+		// An unreadable row stays offline. Only a verified row may collect mail.
 		const rows = yield* Effect.forEach(
 			names.filter((name) => /^\d+\.json$/.test(name)),
 			(name) =>
@@ -26,6 +27,7 @@ const registry = (fs: FileSystem.FileSystem, dir: string, known: readonly Sessio
 					if (
 						name !== e.pid + ".json" ||
 						e.pid <= 0 ||
+						!running(e.pid) ||
 						!/^[0-9a-f-]{36}$/i.test(e.sessionId) ||
 						!handle(e.name) ||
 						looksSecret(e.name) ||
@@ -33,11 +35,7 @@ const registry = (fs: FileSystem.FileSystem, dir: string, known: readonly Sessio
 					)
 						return;
 					return { ...session(e.sessionId, e.name, e.cwd.split("/").at(-1) ?? "", e.pid, e.startedAt), name: e.name };
-				}).pipe(
-					Effect.catch((error) =>
-						known.some((s) => name === s.pid + ".json" && running(s.pid)) ? Effect.fail(error) : Effect.void,
-					),
-				),
+				}).pipe(Effect.catch(() => Effect.void)),
 		);
 		return rows.filter((row) => row !== undefined);
 	});
@@ -83,8 +81,10 @@ const serve = Effect.fn(function* (
 		: { cursor: (yield* client.page(undefined, 1)).cursor, sessions: [], queue: [] };
 	const lock = yield* Semaphore.make(1);
 	const save = Effect.fn(function* (next: State) {
-		yield* store.save("state.json", next);
-		state = next;
+		const kept = retain(next, yield* Clock.currentTimeMillis);
+		yield* store.save("state.json", kept.state);
+		state = kept.state;
+		for (const seq of kept.dropped) yield* Console.error("Relay queue full, dropped #" + seq);
 	});
 	yield* save(state);
 	const active = (rows: readonly Session[]) =>
@@ -107,13 +107,21 @@ const serve = Effect.fn(function* (
 			});
 		if (req.method === "GET" && url.pathname === "/next") {
 			const entry = rows.find((e) => e.sid === url.searchParams.get("sid"));
-			if (!entry || !running(entry.pid)) return json({}, 404);
+			if (!entry) return json({}, 404);
 			const { name: _name, ...current } = entry;
 			return yield* lock.withPermit(
 				Effect.gen(function* () {
+					const now = yield* Clock.currentTimeMillis;
+					if (state.sessions.some((s) => s.sid === current.sid && expired(s, now))) yield* save(state);
 					const old = state.sessions.find((s) => s.sid === current.sid);
-					if (!old || !live(current, old, true) || old.handle !== current.handle || old.folder !== current.folder)
-						yield* update({ ...current, posted: old?.posted ?? [], claims: old?.claims ?? [] });
+					if (
+						!old ||
+						!live(current, old, true) ||
+						old.handle !== current.handle ||
+						old.folder !== current.folder ||
+						now - (old.lastSeen ?? 0) >= 60000
+					)
+						yield* update({ ...current, lastSeen: now, posted: old?.posted ?? [], claims: old?.claims ?? [] });
 					return json({
 						handle: current.handle,
 						mirror,
@@ -125,12 +133,13 @@ const serve = Effect.fn(function* (
 		if (req.method !== "POST") return json({}, 404);
 		const input = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(yield* Effect.tryPromise(() => req.json()));
 		const cmd = yield* Schema.decodeUnknownEffect(Command)({ ...input, action: url.pathname.slice(1) });
-		const s = active(rows).find((e) => e.sid === cmd.sid);
-		if (!s) return json({}, 403);
+		// An accepted turn may finish after /clear. The receipt belongs to its original queue.
 		if (cmd.action === "ack")
 			return yield* lock
-				.withPermit(Effect.suspend(() => save(ack(state, s.sid, cmd.seqs))))
+				.withPermit(Effect.suspend(() => save(ack(state, cmd.sid, cmd.seqs))))
 				.pipe(Effect.as(json({ ok: true })));
+		const s = active(rows).find((e) => e.sid === cmd.sid);
+		if (!s) return json({}, 403);
 		if ("topic" in cmd) {
 			return yield* lock.withPermit(
 				Effect.gen(function* () {
@@ -171,12 +180,23 @@ const serve = Effect.fn(function* (
 	yield* Console.log("Relay ready");
 	// Board waits exclude the reader's own posts. A plain forward read also sees replies between sessions.
 	const poll = Effect.gen(function* () {
+		// Run expiry before reading, even on a quiet or unavailable board.
+		const now = yield* Clock.currentTimeMillis;
+		if (state.sessions.some((s) => expired(s, now))) yield* lock.withPermit(Effect.suspend(() => save(state)));
 		const page = yield* client.page(state.cursor);
 		if (page.cursor !== state.cursor) {
 			yield* lock.withPermit(
 				Effect.gen(function* () {
-					// A registry file can be mid-write. Keep the old cursor until registered readers are identifiable.
-					const rows = yield* registry(fs, registryDir, state.sessions);
+					const rows = yield* entries;
+					// /clear can change the ID between plugin polls. Match the process start too,
+					// and register a fresh queue without transferring any of the old session's mail.
+					for (const { name: _name, ...row } of rows) {
+						if (
+							!state.sessions.some((s) => s.sid === row.sid) &&
+							state.sessions.some((s) => s.pid === row.pid && s.started === row.started)
+						)
+							yield* update(row);
+					}
 					yield* save(
 						advance(state, page.items, page.cursor, active(rows), client.family, client.routes, client.label),
 					);

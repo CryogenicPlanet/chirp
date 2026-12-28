@@ -36,3 +36,24 @@ it("advances cursor and queues together, scopes acknowledgements and ignores rep
 	expect(next.cursor).toBe(3);
 	expect(next.queue).toEqual([]);
 });
+
+it("holds offline mentions and replies but reserves group mail for live sessions", () => {
+	const known = claim(posted(a, 1, "demo"), "demo", 1);
+	const msg = {
+		seq: 2,
+		topic: "demo",
+		body: "@claude/build-api hi",
+		agent: "peer",
+		instance: "elsewhere",
+		tags: [],
+		meta: {},
+		deleted_at: null,
+	};
+	const items = [msg, { ...msg, seq: 3, body: "reply", meta: { reply_to: 1 } }, { ...msg, seq: 4, body: "@claude" }];
+	const state = { sessions: [known], cursor: 1, queue: [] };
+	expect(advance(state, items, 4, [], "local", {}, "host").queue.map((d) => d.seq)).toEqual([2, 3]);
+	const current = { ...a, sid: "new" };
+	expect(
+		advance({ ...state, sessions: [known, current] }, items, 4, [current], "local", {}, "host").queue.map((d) => d.sid),
+	).toEqual(["new", "a"]);
+});

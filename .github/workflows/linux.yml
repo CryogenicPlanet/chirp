@@ -81,9 +81,9 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Build
         run: bun run build
-      - name: Boot, server and storage recovery tests
+      - name: Boot, server, relay and storage tests
         # Each file launches Bun processes; four workers exceeded measured fixture budgets on this runner.
-        run: bun run test packages/boot/test packages/server/test packages/storage/test --maxWorkers=2 --shard=${{ matrix.shard }}/6 --reporter=verbose
+        run: bun run test packages/boot/test packages/relay/test packages/server/test packages/storage/test --maxWorkers=2 --shard=${{ matrix.shard }}/6 --reporter=verbose
 
   image:
     runs-on: ubuntu-24.04

@@ -7,6 +7,7 @@ const Session = Schema.Struct({
 	folder: Schema.String,
 	pid: Schema.Int,
 	started: Schema.Int,
+	lastSeen: Schema.optionalKey(Schema.Int),
 	posted: Schema.Array(Schema.Struct({ seq: Schema.Int, topic: Schema.String })),
 	claims: Schema.Array(Schema.Struct({ topic: Schema.String, ts: Schema.Int })),
 });
@@ -53,6 +54,31 @@ export const ack = (state: State, sid: string, seqs: readonly number[]): State =
 	queue: state.queue.filter((d) => d.sid !== sid || !seqs.includes(d.seq)),
 });
 
+export const expired = (s: Session, now: number) => now - (s.lastSeen ?? now) >= 86_400_000;
+
+// Older snapshots have no heartbeat. Give them one retention window on upgrade.
+export function retain(state: State, now: number) {
+	const sessions = state.sessions
+		.filter((s) => !expired(s, now))
+		.map((s) => (s.lastSeen === undefined ? { ...s, lastSeen: now } : s));
+	const remaining = new Map(sessions.map((s) => [s.sid, 25]));
+	const dropped: number[] = [];
+	const queue = state.queue
+		.toReversed()
+		.filter((d) => {
+			const slots = remaining.get(d.sid);
+			if (slots === undefined) return false;
+			if (slots === 0) {
+				dropped.push(d.seq);
+				return false;
+			}
+			remaining.set(d.sid, slots - 1);
+			return true;
+		})
+		.reverse();
+	return { state: { ...state, sessions, queue }, dropped };
+}
+
 // Commit the cursor, author history and all destinations of a page in the same snapshot.
 export function advance(
 	state: State,
@@ -78,6 +104,7 @@ export function advance(
 			family,
 			routes,
 			label,
+			sessions,
 		);
 		const parent = m.meta.reply_to;
 		for (const sid of targets)

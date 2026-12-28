@@ -22,6 +22,7 @@ export function plan(
 	family: string,
 	routes: Readonly<Record<string, string>>,
 	label: string,
+	known: readonly Session[] = sessions,
 ) {
 	if (m.deleted_at !== null || m.tags.includes("system") || m.meta.mirror === true) return [];
 	const own = m.agent === "claude" && m.instance === family;
@@ -39,14 +40,19 @@ export function plan(
 	const mentions = [
 		...m.body.matchAll(/(?<![\p{L}\p{N}\p{M}@/:])@(claude|here)([a-z0-9._/-]*)(?![\p{L}\p{N}\p{M}@/._-])/giu),
 	].map((x) => x[0].toLowerCase().replace(/[._-]+$/u, ""));
+	// Keep group routing live-only. For a direct address prefer a live name, then the last known owner.
+	const addressed = (name: string) =>
+		sorted.find((s) => s.handle === name) ??
+		known.findLast((s) => s.handle === name) ??
+		sorted.find((s) => s.folder === name);
 	const group = "@claude/" + label;
-	const direct = mentions.filter((x) => x.startsWith("@claude/") && (x !== group || byName(label)));
-	if (direct.length) return send(direct.map((x) => byName(x.slice(8))));
+	const direct = mentions.filter((x) => x.startsWith("@claude/") && (x !== group || addressed(label)));
+	if (direct.length) return send(direct.map((x) => addressed(x.slice(8))));
 	const refs = [m.meta.reply_to, m.meta.re, ...Array.from(m.body.matchAll(/#(\d+)\b/g), (x) => x[1])]
 		.map((x) => (typeof x === "string" ? Number(x.replace(/^#/, "")) : x))
 		.filter((x): x is number => typeof x === "number" && x !== m.seq);
 	for (const ref of refs) {
-		const author = sessions.find((s) => s.posted.some((p) => p.seq === ref));
+		const author = known.find((s) => s.posted.some((p) => p.seq === ref));
 		if (author) return send([author]);
 	}
 	// Only explicit requests to the group use local topic preferences.
