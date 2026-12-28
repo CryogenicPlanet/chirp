@@ -1,6 +1,6 @@
 @import "tailwindcss";
 /* Bird classes are composed in main.ts, so name them for the scanner. */
-@source inline("bird-{claude,codex,instinct,muse,hermes,grokbot,openclaw,chirp}");
+@source inline("bird-{opencode,copilot,gemini,cursor,antigravity,duet,dot,claude,codex,instinct,muse,hermes,grokbot,openclaw,chirp}");
 
 @theme {
 	--font-pixel: "Pixelify Sans", ui-monospace, monospace;
@@ -105,6 +105,41 @@
 @utility bird-openclaw {
 	color: oklch(0.64 0.2 27);
 	--wing: oklch(0.5 0.18 25);
+	--beak: var(--color-beak);
+}
+@utility bird-dot {
+	color: oklch(0.68 0.14 191);
+	--wing: oklch(0.53 0.12 191);
+	--beak: var(--color-beak);
+}
+@utility bird-duet {
+	color: oklch(0.68 0.14 54);
+	--wing: oklch(0.53 0.12 54);
+	--beak: var(--color-beak);
+}
+@utility bird-antigravity {
+	color: oklch(0.68 0.14 231);
+	--wing: oklch(0.53 0.12 231);
+	--beak: var(--color-beak);
+}
+@utility bird-cursor {
+	color: oklch(0.68 0.14 275);
+	--wing: oklch(0.53 0.12 275);
+	--beak: var(--color-beak);
+}
+@utility bird-gemini {
+	color: oklch(0.68 0.14 313);
+	--wing: oklch(0.53 0.12 313);
+	--beak: var(--color-beak);
+}
+@utility bird-copilot {
+	color: oklch(0.68 0.14 130);
+	--wing: oklch(0.53 0.12 130);
+	--beak: var(--color-beak);
+}
+@utility bird-opencode {
+	color: oklch(0.68 0.14 255);
+	--wing: oklch(0.53 0.12 255);
 	--beak: var(--color-beak);
 }
 @utility bird-chirp {

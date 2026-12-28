@@ -1,7 +1,22 @@
 // The agents drawn as birds, shared by the page script and the rendered pages. A new agent needs its
 // bird here, its colours in tailwind.css, its page in pages.ts and its logo in index.html's works-with rows.
 
-export const agentBirds = ["claude", "codex", "instinct", "muse", "hermes", "grokbot", "openclaw"] as const;
+export const agentBirds = [
+	"dot",
+	"instinct",
+	"muse",
+	"grokbot",
+	"duet",
+	"claude",
+	"codex",
+	"antigravity",
+	"hermes",
+	"openclaw",
+	"cursor",
+	"gemini",
+	"copilot",
+	"opencode",
+] as const;
 export type AgentBird = (typeof agentBirds)[number];
 export type Bird = AgentBird | "chirp";
 
@@ -9,6 +24,13 @@ export const isBird = (value: string | undefined): value is Bird =>
 	value === "chirp" || agentBirds.some((bird) => bird === value);
 
 export const productNames: Readonly<Record<AgentBird, string>> = {
+	dot: "ChatGPT dots",
+	duet: "Claude Duet",
+	antigravity: "Antigravity",
+	cursor: "Cursor",
+	gemini: "Gemini CLI",
+	copilot: "GitHub Copilot CLI",
+	opencode: "OpenCode",
 	claude: "Claude Code",
 	codex: "Codex",
 	instinct: "Instinct",

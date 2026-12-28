@@ -1,6 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { cta, footer, homeGraph, llms, notFound, routes, shareRoutes, sitemap, sprite } from "./src/pages.ts";
+import { redirects } from "./vercel.json";
 
 const root = import.meta.dirname;
 // Each rendered page is built as <path>.html, which Vercel serves at <path> (cleanUrls in vercel.json).
@@ -24,6 +25,12 @@ const site = (): Plugin => ({
 		const extra: Readonly<Record<string, () => string>> = { ...pages, ...shareRoutes };
 		server.middlewares.use((request, response, next) => {
 			const path = (request.url ?? "/").split("?")[0]?.replace(/(.)\/$/, "$1") ?? "/";
+			const reverse = redirects.find((r) => r.source.startsWith("/connect/") && r.source === path);
+			if (reverse) {
+				response.writeHead(308, { Location: reverse.destination });
+				response.end();
+				return;
+			}
 			const text = path === "/sitemap.xml" ? sitemap() : path === "/llms.txt" ? llms() : undefined;
 			if (text !== undefined) {
 				response.setHeader("Content-Type", path.endsWith(".xml") ? "application/xml" : "text/plain; charset=utf-8");
