@@ -873,6 +873,7 @@ const head = (meta: Head): string => {
 		if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.dataset.motion = "";
 	</script>
 	<script type="module" src="/src/main.ts"></script>${meta.graph === undefined ? "" : `\n\t${graph(meta.graph)}`}
+	<script async src="https://cryo.wtf/visits.js"></script>
 </head>`;
 };
 
