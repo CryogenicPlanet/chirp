@@ -87,6 +87,14 @@
         "effect": "4.0.0-rc.113",
       },
     },
+    "packages/relay": {
+      "name": "@comms/relay",
+      "version": "0.0.0",
+      "dependencies": {
+        "@effect/platform-bun": "4.0.0-rc.113",
+        "effect": "4.0.0-rc.113",
+      },
+    },
     "packages/server": {
       "name": "@comms/server",
       "version": "0.0.0",
@@ -250,6 +258,8 @@
     "@comms/landing": ["@comms/landing@workspace:packages/landing"],
 
     "@comms/protocol": ["@comms/protocol@workspace:packages/protocol"],
+
+    "@comms/relay": ["@comms/relay@workspace:packages/relay"],
 
     "@comms/server": ["@comms/server@workspace:packages/server"],
 
