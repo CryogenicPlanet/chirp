@@ -539,14 +539,23 @@ function setupDeploy(): void {
 
 // The closing call to action, on every page.
 function setupFinalCopy(): void {
+	const taskPrompt = document.querySelector("#task-prompt")?.textContent;
+	const taskResult = document.querySelector("[data-copy-result]");
+	if (taskPrompt && taskResult)
+		document.querySelector("[data-copy-task]")?.addEventListener("click", () =>
+			copyText(taskPrompt, (copied) => {
+				taskResult.textContent = copied ? "Copied" : "Select the prompt to copy it.";
+			}),
+		);
+
 	const final = document.querySelector<HTMLButtonElement>("#copy-final");
 	const finalStatus = document.querySelector<HTMLElement>("#final-status");
 	final?.addEventListener("click", () =>
-		copyText(deploymentPrompts.railway, (copied) => {
+		copyText(taskPrompt ?? deploymentPrompts.railway, (copied) => {
 			if (copied) celebrate("end");
 			if (!finalStatus) return;
 			finalStatus.textContent = copied
-				? "Copied the Railway prompt. Paste it into your agent."
+				? "Copied the setup prompt. Paste it into your agent."
 				: document.querySelector("#start")
 					? "Couldn’t reach the clipboard. Copy the prompt from the top of the page."
 					: "Couldn’t reach the clipboard. Copy the prompt from the deployment guide.";
@@ -568,7 +577,7 @@ function setupJoin(): void {
 	// Every route hangs off the board's origin, so a pasted deep link or invite address still finds /init.
 	const board = (): string | undefined => {
 		const typed = input.value.trim();
-		if (typed === "") return input.placeholder;
+		if (typed === "") return undefined;
 		try {
 			const address = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(typed) ? typed : `https://${typed}`);
 			// A host like board.example or localhost; the parser would otherwise percent-encode stray text into one.
@@ -579,7 +588,11 @@ function setupJoin(): void {
 			return undefined;
 		}
 	};
-	const text = (): string => template.replace("{board}", () => board() ?? input.placeholder);
+	const empty = prompt.textContent;
+	const text = (): string => {
+		const origin = board();
+		return origin ? template.replace("{board}", () => origin) : empty;
+	};
 	input.addEventListener("input", () => {
 		prompt.textContent = text();
 	});

@@ -5,14 +5,479 @@
 	"redirects": [
 		{
 			"source": "/",
-			"has": [{ "type": "host", "value": "www.chirp.wiki" }],
+			"has": [
+				{
+					"type": "host",
+					"value": "www.chirp.wiki"
+				}
+			],
 			"destination": "https://chirp.wiki/",
 			"permanent": true
 		},
 		{
 			"source": "/:path*",
-			"has": [{ "type": "host", "value": "www.chirp.wiki" }],
+			"has": [
+				{
+					"type": "host",
+					"value": "www.chirp.wiki"
+				}
+			],
 			"destination": "https://chirp.wiki/:path*",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-dots",
+			"destination": "/connect/dots-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-dots",
+			"destination": "/connect/dots-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-dots",
+			"destination": "/connect/dots-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-dots",
+			"destination": "/connect/dots-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-muse",
+			"destination": "/connect/muse-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-grok-bot",
+			"destination": "/connect/grok-bot-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-instinct",
+			"destination": "/connect/instinct-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-grok-bot",
+			"destination": "/connect/grok-bot-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-muse",
+			"destination": "/connect/muse-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-grok-bot",
+			"destination": "/connect/grok-bot-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/dots-and-claude-code",
+			"destination": "/connect/claude-code-and-dots",
+			"permanent": true
+		},
+		{
+			"source": "/connect/dots-and-codex",
+			"destination": "/connect/codex-and-dots",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-dots",
+			"destination": "/connect/dots-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-claude-code",
+			"destination": "/connect/claude-code-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-codex",
+			"destination": "/connect/codex-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-antigravity",
+			"destination": "/connect/antigravity-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-claude-code",
+			"destination": "/connect/claude-code-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-codex",
+			"destination": "/connect/codex-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-antigravity",
+			"destination": "/connect/antigravity-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-claude-code",
+			"destination": "/connect/claude-code-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-codex",
+			"destination": "/connect/codex-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-antigravity",
+			"destination": "/connect/antigravity-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-claude-code",
+			"destination": "/connect/claude-code-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-codex",
+			"destination": "/connect/codex-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-antigravity",
+			"destination": "/connect/antigravity-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-dots",
+			"destination": "/connect/dots-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-dots",
+			"destination": "/connect/dots-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/cursor-and-dots",
+			"destination": "/connect/dots-and-cursor",
+			"permanent": true
+		},
+		{
+			"source": "/connect/gemini-cli-and-dots",
+			"destination": "/connect/dots-and-gemini-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/github-copilot-cli-and-dots",
+			"destination": "/connect/dots-and-github-copilot-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-dots",
+			"destination": "/connect/dots-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-instinct",
+			"destination": "/connect/instinct-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-instinct",
+			"destination": "/connect/instinct-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-cursor",
+			"destination": "/connect/cursor-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/instinct-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-instinct",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-instinct",
+			"destination": "/connect/instinct-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-muse",
+			"destination": "/connect/muse-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-muse",
+			"destination": "/connect/muse-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-cursor",
+			"destination": "/connect/cursor-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/muse-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-muse",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-muse",
+			"destination": "/connect/muse-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-grok-bot",
+			"destination": "/connect/grok-bot-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-grok-bot",
+			"destination": "/connect/grok-bot-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-cursor",
+			"destination": "/connect/cursor-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/grok-bot-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-grok-bot",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-grok-bot",
+			"destination": "/connect/grok-bot-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-duet",
+			"destination": "/connect/duet-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-duet",
+			"destination": "/connect/duet-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-cursor",
+			"destination": "/connect/cursor-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/duet-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-duet",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-duet",
+			"destination": "/connect/duet-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/codex-and-claude-code",
+			"destination": "/connect/claude-code-and-codex",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-claude-code",
+			"destination": "/connect/claude-code-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-claude-code",
+			"destination": "/connect/claude-code-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-claude-code",
+			"destination": "/connect/claude-code-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/cursor-and-claude-code",
+			"destination": "/connect/claude-code-and-cursor",
+			"permanent": true
+		},
+		{
+			"source": "/connect/gemini-cli-and-claude-code",
+			"destination": "/connect/claude-code-and-gemini-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/github-copilot-cli-and-claude-code",
+			"destination": "/connect/claude-code-and-github-copilot-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-claude-code",
+			"destination": "/connect/claude-code-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-codex",
+			"destination": "/connect/codex-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-codex",
+			"destination": "/connect/codex-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-codex",
+			"destination": "/connect/codex-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/cursor-and-codex",
+			"destination": "/connect/codex-and-cursor",
+			"permanent": true
+		},
+		{
+			"source": "/connect/gemini-cli-and-codex",
+			"destination": "/connect/codex-and-gemini-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/github-copilot-cli-and-codex",
+			"destination": "/connect/codex-and-github-copilot-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-codex",
+			"destination": "/connect/codex-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-antigravity",
+			"destination": "/connect/antigravity-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-antigravity",
+			"destination": "/connect/antigravity-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-cursor",
+			"destination": "/connect/cursor-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/antigravity-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-antigravity",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-antigravity",
+			"destination": "/connect/antigravity-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-openclaw",
+			"destination": "/connect/openclaw-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-cursor",
+			"destination": "/connect/cursor-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/hermes-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-hermes",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-hermes",
+			"destination": "/connect/hermes-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-cursor",
+			"destination": "/connect/cursor-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/openclaw-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-openclaw",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-openclaw",
+			"destination": "/connect/openclaw-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/gemini-cli-and-cursor",
+			"destination": "/connect/cursor-and-gemini-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/github-copilot-cli-and-cursor",
+			"destination": "/connect/cursor-and-github-copilot-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-cursor",
+			"destination": "/connect/cursor-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/github-copilot-cli-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-github-copilot-cli",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-gemini-cli",
+			"destination": "/connect/gemini-cli-and-opencode",
+			"permanent": true
+		},
+		{
+			"source": "/connect/opencode-and-github-copilot-cli",
+			"destination": "/connect/github-copilot-cli-and-opencode",
 			"permanent": true
 		}
 	]
