@@ -8,6 +8,7 @@ export function setPasskeyRpId(filename: string, rpId: string): void {
 	const db = new Database(filename);
 	try {
 		db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+		if (process.env.PASSKEY_READY_SIGNAL === "1") process.stdout.write("ready\n");
 		db.run("UPDATE passkeys SET rp_id = ?", [rpId]);
 	} finally {
 		db.close();
