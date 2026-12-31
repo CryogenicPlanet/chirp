@@ -245,8 +245,9 @@ it("accepts each configured origin, redeems a bound code only on its domain, and
 	expect(await (await fetch(`${url}/_boot`)).text()).toContain("passkey_origins_ok: true");
 	// Strand every passkey. Boot keeps serving and says so on each surface, without listing RP IDs publicly.
 	await promisify(execFile)("bun", [
-		"-e",
-		`const { Database } = require("bun:sqlite"); new Database(${JSON.stringify(join(directory, "data", "boot.db"))}).run("UPDATE passkeys SET rp_id='elsewhere.test'");`,
+		join(import.meta.dirname, "fixtures/set-passkey-rp-id.ts"),
+		join(directory, "data", "boot.db"),
+		"elsewhere.test",
 	]);
 	const help = await (await fetch(`${url}/_boot`)).text();
 	expect(help).toContain("passkey_origins_ok: false");
@@ -270,3 +271,10 @@ it("accepts each configured origin, redeems a bound code only on its domain, and
 	])
 		expect(manifest).toContain(`"${path}"`);
 }, 30_000);
+
+it("waits for a concurrent writer while updating passkeys", async () => {
+	const { stdout } = await promisify(execFile)("bun", [
+		join(import.meta.dirname, "fixtures/passkey-busy-writer-check.ts"),
+	]);
+	expect(stdout).toContain("ok");
+});
