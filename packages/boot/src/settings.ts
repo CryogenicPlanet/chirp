@@ -2,7 +2,7 @@ import { on } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { requireOwner } from "./owner.ts";
 import { AuthError } from "./auth-error.ts";
-import { Clock, Crypto, Effect, Option, Schema, type Semaphore } from "effect";
+import { Clock, Config, Crypto, Effect, Option, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { canonicalProof, authSecrets, refuse } from "./auth-primitives.ts";
 import type { AssertionProof } from "./enrollment.ts";
@@ -61,6 +61,26 @@ export const makeSettings = <E, R>(
 		const current = readSettings.pipe(Effect.provideService(SqlClient.SqlClient, sql));
 		return {
 			settings: current,
+			// The timestamp is a dispatch, not evidence that the agent completed an upgrade.
+			claimUpdate: Effect.gen(function* () {
+				const policy = yield* Config.String("CHIRP_UPDATE_POLICY").pipe(Config.withDefault("ask"));
+				if (policy !== "notify" && policy !== "ask" && policy !== "automatic") return null;
+				return yield* mutex.withPermit(
+					sql.withTransaction(
+						Effect.gen(function* () {
+							yield* lockBootWrite(sql);
+							const row = (yield* sql`SELECT value FROM settings WHERE ${sql("key")}='update_claim'`.pipe(
+								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ value: Schema.String })))),
+							))[0];
+							const now = yield* Clock.currentTimeMillis;
+							if (row && now - (yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Int))(row.value)) < 86_400_000)
+								return null;
+							yield* save("update_claim", String(now));
+							return policy;
+						}),
+					),
+				);
+			}),
 			publicPaths: readPublicPaths.pipe(
 				Effect.provideService(SqlClient.SqlClient, sql),
 				Effect.orElseSucceed((): readonly string[] => []),

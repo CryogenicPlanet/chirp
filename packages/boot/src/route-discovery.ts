@@ -1,9 +1,24 @@
 import { assertionHeader, authExtension, headerLabel, scopesHeader } from "@comms/protocol/headers";
 import type { Schema } from "effect";
 
-type Access = "public" | "read" | "fs" | "human" | "proof" | "device-secret" | "refresh-token" | "action-dependent";
+type Access =
+	| "agent-write"
+	| "public"
+	| "read"
+	| "fs"
+	| "human"
+	| "proof"
+	| "device-secret"
+	| "refresh-token"
+	| "action-dependent";
 // Immutable descriptors live beside the handlers that own these routes. Private child IPC is intentionally excluded.
 const routes = [
+	[
+		"post",
+		["/_boot/updates/claim"],
+		"agent-write",
+		"At session start an enrolled read/write agent can claim the board's daily stable release check. No body. Returns 204 when disabled or already claimed, otherwise {policy,revision,feed,topic,instructions}. No deployment authority.",
+	],
 	[
 		"get",
 		["/_boot/settings"],
@@ -340,12 +355,15 @@ export const recoveryManifest = (revision: string | null) => {
 					description,
 					[authExtension]: access,
 					security:
-						access === "human"
-							? [{ commsBootSession: [] }]
-							: access === "fs" || access === "read"
-								? [{ commsBootSession: [] }, { commsBootAccess: [] }]
-								: [],
-					[scopesHeader]: access === "fs" || access === "read" ? [access] : [],
+						access === "agent-write"
+							? [{ commsBootAccess: [] }]
+							: access === "human"
+								? [{ commsBootSession: [] }]
+								: access === "fs" || access === "read"
+									? [{ commsBootSession: [] }, { commsBootAccess: [] }]
+									: [],
+					[scopesHeader]:
+						access === "agent-write" ? ["read", "write"] : access === "fs" || access === "read" ? [access] : [],
 					parameters: [...path.matchAll(/\{([^}]+)\}/g)].map((match) => ({
 						name: match[0].slice(1, -1),
 						in: "path",
