@@ -21,7 +21,7 @@ export default function updates(api: Api) {
 						notify: "Announce only. Do not change the board.",
 						ask: "Review migrations and local customizations, propose an upgrade plan and ask the owner in your session before any change.",
 						automatic:
-							"For compatible releases only, verify backups and use a pre-authorized host updater pinned to the reviewed version and digest (chirp_updates.py --automatic BOARD --expected VERSION IMAGE --install HOOK with CHIRP_ACCESS). Recheck GET /_boot/updates/policy immediately before installation and stop unless still automatic. Verify the new revision and board health after restart. If unavailable or uncertain, ask the operator. Never reset the app or overwrite customizations.",
+							"For compatible releases only, verify backups and use a pre-authorized host updater pinned to the reviewed version and digest using python3 scripts/chirp_updates.py CURRENT --automatic BOARD --expected VERSION IMAGE --install HOOK with CHIRP_ACCESS in the environment. CURRENT is the installed stable version from the host, VERSION is the reviewed target version, and IMAGE is the reviewed digest-pinned image. Recheck GET /_boot/updates/policy immediately before installation and stop unless still automatic. Verify the new revision and board health after restart. If unavailable or uncertain, ask the operator. Never reset the app or overwrite customizations.",
 					},
 				}),
 			),
