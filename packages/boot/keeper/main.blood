@@ -20,6 +20,9 @@ extern service KeeperSys {
     fn lstat_info(path: [u8], mut mode_out: i32) -> i32 = "keeper_lstat_info"
     fn chown_chmod(path: [u8], uid: i32, gid: i32, mode: i32) -> i32 = "keeper_chown_chmod"
     fn mkdir_mode(path: [u8], mode: i32) -> i32 = "keeper_mkdir_mode"
+    fn unlink_path(path: [u8]) -> i32 = "keeper_unlink_path"
+    fn rmdir_path(path: [u8]) -> i32 = "keeper_rmdir_path"
+    fn symlink_path(target: [u8], link: [u8]) -> i32 = "keeper_symlink_path"
     fn copy_file(src: [u8], dst: [u8]) -> i32 = "keeper_copy_file"
     fn write_receipt_atomic(receipt: [u8], attempt: [u8], isolated: i32) -> i32 = "keeper_write_receipt_atomic"
     fn resolve_exec(name: [u8], path_env: [u8], mut out: [u8]) -> i32 = "keeper_resolve_exec"
@@ -482,14 +485,20 @@ priv fn prepare_app(move cfg: ChildConfig) -> ChildConfig needs { KeeperSys, std
     cfg
 }
 
-priv fn remove_dir_best_effort(dir: str) needs { std.sys.Fs } {
-    let exists = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
-    if !exists {
+pub fn remove_dir_best_effort(dir: str) needs { KeeperSys, std.sys.Fs } {
+    let mode: i32 = 0
+    let kind = KeeperSys.lstat_info(std.bytes.of_str(dir).view_of(), mut mode)
+    if kind < 0 {
+        return
+    }
+    // Never traverse symlinks: unlink any non-directory (including directory symlinks).
+    if kind != 2 {
+        let _ = KeeperSys.unlink_path(std.bytes.of_str(dir).view_of())
         return
     }
     let entries = std.sys.Fs.list(dir) catch {
         std.sys.IoError { .. } => {
-            let _ = try std.sys.Fs.remove(dir)
+            let _ = KeeperSys.rmdir_path(std.bytes.of_str(dir).view_of())
             return
         }
     }
@@ -497,7 +506,7 @@ priv fn remove_dir_best_effort(dir: str) needs { std.sys.Fs } {
         let p = std.path.join(dir, entries[i].name)
         remove_dir_best_effort(p)
     }
-    let _ = try std.sys.Fs.remove(dir)
+    let _ = KeeperSys.rmdir_path(std.bytes.of_str(dir).view_of())
 }
 
 priv fn group_running(pid: i32) -> bool needs { KeeperSys } fails { KeeperFail } {

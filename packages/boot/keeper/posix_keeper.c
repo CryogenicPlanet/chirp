@@ -406,6 +406,32 @@ int32_t keeper_mkdir_mode(const uint8_t *path_bytes, size_t path_len, int32_t mo
     return rc;
 }
 
+int32_t keeper_unlink_path(const uint8_t *path_bytes, size_t path_len) {
+    char *p = to_cstr(path_bytes, path_len);
+    if (!p) return -ENOMEM;
+    int rc = unlink(p) == 0 ? 0 : -errno;
+    free(p);
+    return rc;
+}
+
+int32_t keeper_rmdir_path(const uint8_t *path_bytes, size_t path_len) {
+    char *p = to_cstr(path_bytes, path_len);
+    if (!p) return -ENOMEM;
+    int rc = rmdir(p) == 0 ? 0 : -errno;
+    free(p);
+    return rc;
+}
+
+int32_t keeper_symlink_path(const uint8_t *target_bytes, size_t target_len, const uint8_t *link_bytes, size_t link_len) {
+    char *t = to_cstr(target_bytes, target_len);
+    char *l = to_cstr(link_bytes, link_len);
+    if (!t || !l) { free(t); free(l); return -ENOMEM; }
+    int rc = symlink(t, l) == 0 ? 0 : -errno;
+    free(t);
+    free(l);
+    return rc;
+}
+
 int32_t keeper_copy_file(const uint8_t *src_bytes, size_t src_len, const uint8_t *dst_bytes, size_t dst_len) {
     char *src = to_cstr(src_bytes, src_len);
     char *dst = to_cstr(dst_bytes, dst_len);

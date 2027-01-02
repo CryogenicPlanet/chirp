@@ -60,3 +60,25 @@ test "pack_nul_blob and pack_env_blob format NUL-delimited buffers" {
     assert(eb.view_of()[3] == 0)
     assert(eb.view_of()[9] == 0)
 }
+
+test "remove_dir_best_effort unlinks directory symlinks without traversing target" {
+    provide { std.sys.Host, KeeperSys } {
+        let tmp = std.r#test.TempDir.with_prefix("keeper-symlink-cleanup-")?
+        let root = tmp.path()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let outside = std.path.join(root, "outside")
+        let victim = std.path.join(outside, "live.db")
+        let rehearsal = std.path.join(root, "rehearsal")
+        let escape = std.path.join(rehearsal, "escape")
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.write(victim, std.bytes.of_str("precious"))?
+        std.sys.Fs.make_dir_all(rehearsal)?
+        assert(KeeperSys.symlink_path(std.bytes.of_str(outside).view_of(), std.bytes.of_str(escape).view_of()) == 0)
+
+        remove_dir_best_effort(rehearsal)
+
+        assert(!(std.sys.Fs.exists(rehearsal)?))
+        assert(std.sys.Fs.exists(victim)?)
+        assert(std.sys.Fs.read_text(victim)? == "precious")
+    }
+}
