@@ -174,6 +174,29 @@ export const proxy = Effect.gen(function* () {
 					yield* auth.relyingParty(request.headers.origin);
 				const expires = (response: HttpServerResponse.HttpServerResponse) =>
 					identity ? HttpServerResponse.setHeader(response, tokenExpiresHeader, String(identity.expiresAt)) : response;
+				if (identity && (path === "/_boot/updates/claim" || path === "/_boot/updates/policy")) {
+					const method = path === "/_boot/updates/policy" ? "GET" : "POST";
+					if (request.method !== method) return HttpServerResponse.empty({ status: 405, headers: { allow: method } });
+					if (identity.kind !== "agent" || !identity.scopes.includes("read") || !identity.scopes.includes("write"))
+						return yield* new AuthError({ code: "scope_required" });
+					if (url.search) return yield* new AuthError({ code: "invalid_request" });
+					if (method === "GET")
+						return expires(
+							HttpServerResponse.jsonUnsafe(
+								{ policy: (yield* auth.settings).update_policy },
+								{ headers: { "cache-control": "no-store" } },
+							),
+						);
+					const policy = yield* auth.claimUpdate;
+					const response =
+						policy === null
+							? HttpServerResponse.empty({ status: 204 })
+							: HttpServerResponse.jsonUnsafe({
+									policy,
+									revision: yield* buildRevision,
+								});
+					return expires(HttpServerResponse.setHeader(response, "cache-control", "no-store"));
+				}
 				if (identity) {
 					const edited = yield* editRoute(
 						{ ...editing, writable: (yield* Ref.get(phase))._tag === "Ready" },

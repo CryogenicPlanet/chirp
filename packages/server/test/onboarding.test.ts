@@ -26,6 +26,16 @@ it("serves editable public orientation with negotiated HTML, a source version an
 	const first = await app.login(),
 		second = await app.login();
 	await app.ready(first);
+	expect((await fetch(app.url + "/api/updates")).status).toBe(401);
+	expect(await (await fetch(app.url + "/api/updates", { headers: { cookie: first } })).json()).toMatchObject({
+		feed: "https://chirp.wiki/rss",
+		topic: "internal/updates",
+		actions: {
+			notify: expect.any(String),
+			ask: expect.any(String),
+			automatic: expect.stringContaining("/_boot/updates/policy"),
+		},
+	});
 	const manifest = await (await fetch(app.url + "/.well-known/agent.json")).json();
 	const discovery = await (await fetch(app.url + "/api", { headers: { cookie: first } })).json();
 	for (const [path, operations] of Object.entries(manifest.endpoints))

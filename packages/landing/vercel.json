@@ -1,6 +1,7 @@
 {
 	"$schema": "https://openapi.vercel.sh/vercel.json",
 	"cleanUrls": true,
+	"rewrites": [{ "source": "/rss", "destination": "/api/rss" }],
 	"trailingSlash": false,
 	"redirects": [
 		{

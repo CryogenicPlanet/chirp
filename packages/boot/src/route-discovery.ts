@@ -1,20 +1,41 @@
 import { assertionHeader, authExtension, headerLabel, scopesHeader } from "@comms/protocol/headers";
 import type { Schema } from "effect";
 
-type Access = "public" | "read" | "fs" | "human" | "proof" | "device-secret" | "refresh-token" | "action-dependent";
+type Access =
+	| "agent-write"
+	| "public"
+	| "read"
+	| "fs"
+	| "human"
+	| "proof"
+	| "device-secret"
+	| "refresh-token"
+	| "action-dependent";
 // Immutable descriptors live beside the handlers that own these routes. Private child IPC is intentionally excluded.
 const routes = [
 	[
 		"get",
+		["/_boot/updates/policy"],
+		"agent-write",
+		"Recheck the current agent update policy before installation. Requires an enrolled read/write agent. Does not claim a check.",
+	],
+	[
+		"post",
+		["/_boot/updates/claim"],
+		"agent-write",
+		"At session start an enrolled read/write agent can claim the board's daily stable release check. No body. Returns 204 when disabled or already claimed, otherwise {policy,revision}. No deployment authority.",
+	],
+	[
+		"get",
 		["/_boot/settings"],
 		"human",
-		"Read revisioned storage percentages. Internal settings and recovery receipts are never exposed.",
+		"Read revisioned storage percentages and agent update policy. Internal settings and recovery receipts are never exposed.",
 	],
 	[
 		"post",
 		["/_boot/settings"],
 		"human",
-		`Change {revision,patch} with exact Origin and a fresh settings.change ${headerLabel(assertionHeader)} bound to that body and session. patch may contain storage. public_paths is retired; configure operator application-managed ingress and explicit live routes instead. Calendar retention is retired: new event_retention changes are refused with invalid_request; only previously accepted exact signed retries remain readable. Repeat the exact proof and body after a lost response to read the first accepted result; it never reapplies over a later change.`,
+		`Change {revision,patch} with exact Origin and a fresh settings.change ${headerLabel(assertionHeader)} bound to that body and session. patch may contain storage and update_policy (off, notify, ask or automatic). public_paths is retired; configure operator application-managed ingress and explicit live routes instead. Calendar retention is retired: new event_retention changes are refused with invalid_request; only previously accepted exact signed retries remain readable. Repeat the exact proof and body after a lost response to read the first accepted result; it never reapplies over a later change.`,
 	],
 	[
 		"get",
@@ -340,12 +361,15 @@ export const recoveryManifest = (revision: string | null) => {
 					description,
 					[authExtension]: access,
 					security:
-						access === "human"
-							? [{ commsBootSession: [] }]
-							: access === "fs" || access === "read"
-								? [{ commsBootSession: [] }, { commsBootAccess: [] }]
-								: [],
-					[scopesHeader]: access === "fs" || access === "read" ? [access] : [],
+						access === "agent-write"
+							? [{ commsBootAccess: [] }]
+							: access === "human"
+								? [{ commsBootSession: [] }]
+								: access === "fs" || access === "read"
+									? [{ commsBootSession: [] }, { commsBootAccess: [] }]
+									: [],
+					[scopesHeader]:
+						access === "agent-write" ? ["read", "write"] : access === "fs" || access === "read" ? [access] : [],
 					parameters: [...path.matchAll(/\{([^}]+)\}/g)].map((match) => ({
 						name: match[0].slice(1, -1),
 						in: "path",

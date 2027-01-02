@@ -36,8 +36,10 @@ const PublicPaths = Schema.Array(Schema.String.check(Schema.makeFilter(validPubl
 	Schema.isMaxLength(128),
 	Schema.makeFilter((paths) => new Set(paths).size === paths.length),
 );
+const UpdatePolicy = Schema.Literals(["off", "notify", "ask", "automatic"]);
 export const Settings = Schema.Struct({
 	revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+	update_policy: UpdatePolicy,
 	storage: StoragePolicy,
 	public_paths: PublicPaths,
 });
@@ -45,6 +47,7 @@ export const SettingsChange = Schema.Struct({
 	revision: Settings.fields.revision,
 	patch: Schema.Struct({
 		event_retention: Schema.optionalKey(EventRetention),
+		update_policy: Schema.optionalKey(UpdatePolicy),
 		storage: Schema.optionalKey(StoragePolicy),
 		public_paths: Schema.optionalKey(PublicPaths),
 	}).check(Schema.makeFilter((patch) => Object.keys(patch).length > 0)),
@@ -63,6 +66,7 @@ export const canonicalSettings = (params: SettingsChange, session: string) =>
 							other_days: params.patch.event_retention.other_days,
 						},
 					}),
+			...(params.patch.update_policy === undefined ? {} : { update_policy: params.patch.update_policy }),
 			...(params.patch.storage === undefined
 				? {}
 				: {
@@ -79,7 +83,7 @@ const Row = Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.Strin
 export const readSettings = Effect.gen(function* () {
 	const sql = yield* SqlClient.SqlClient;
 	const rows =
-		yield* sql`SELECT ${sql("key")},value FROM settings WHERE ${sql("key")} IN ('storage_policy','public_paths','settings_revision')`.pipe(
+		yield* sql`SELECT ${sql("key")},value FROM settings WHERE ${sql("key")} IN ('update_policy','storage_policy','public_paths','settings_revision')`.pipe(
 			Effect.flatMap(Schema.decodeUnknownEffect(Row)),
 		);
 	const get = <A>(key: string, schema: Schema.ConstraintDecoder<A>, fallback: A) => {
@@ -88,6 +92,7 @@ export const readSettings = Effect.gen(function* () {
 	};
 	return {
 		revision: yield* get("settings_revision", Settings.fields.revision, 0),
+		update_policy: yield* get("update_policy", UpdatePolicy, "ask"),
 		storage: yield* get("storage_policy", StoragePolicy, {
 			backup_percent: 20,
 			event_percent: 10,
