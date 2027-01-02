@@ -7,6 +7,20 @@ import { sourcePut } from "./fixtures/source-put.ts";
 import { conversation } from "./fixtures/conversation.ts";
 const execute = promisify(execFile);
 
+const expectSeedExtensions = (fixture: Awaited<ReturnType<typeof conversation>>) =>
+	expect
+		.poll(() =>
+			fixture.sql(
+				"SELECT json_extract(event,'$.payload.extension') AS name FROM events WHERE type='ext.loaded' ORDER BY name",
+				"boot.db",
+			),
+		)
+		.toEqual(
+			["agents.ts", "core.ts", "mcp", "rollcall.ts", "standup.ts", "subscriptions", "updates.ts"].map((name) => ({
+				name,
+			})),
+		);
+
 it("runs kernel KV mutation/read and rolls back every probe row without publishing its events", async (test) => {
 	const fixture = await conversation(test),
 		app = await fixture.launch();
@@ -18,11 +32,7 @@ it("runs kernel KV mutation/read and rolls back every probe row without publishi
 		{ count: 0 },
 	]);
 	expect(await fixture.sql("SELECT COUNT(*) count FROM topics WHERE path<>'system'")).toEqual([{ count: 0 }]);
-	await expect
-		.poll(() =>
-			fixture.sql("SELECT COUNT(*) count FROM events WHERE json_extract(event,'$.type')='ext.loaded'", "boot.db"),
-		)
-		.toEqual([{ count: 6 }]);
+	await expectSeedExtensions(fixture);
 	expect(
 		await fixture.sql(
 			"SELECT COUNT(*) count FROM outbox WHERE json_extract(event,'$.instance') IS NOT 'extension:system.ts' AND json_extract(event,'$.type') NOT IN ('ext.loaded','pages.public')",
@@ -131,11 +141,7 @@ it("rehearses a WAL-inclusive SQLite clone without changing live rows, epoch or 
 	await app.setup();
 	const cookie = await app.login();
 	await app.ready(cookie);
-	await expect
-		.poll(() =>
-			fixture.sql("SELECT COUNT(*) count FROM events WHERE json_extract(event,'$.type')='ext.loaded'", "boot.db"),
-		)
-		.toEqual([{ count: 6 }]);
+	await expectSeedExtensions(fixture);
 	expect((await app.post("/api/messages", { topic: "wal", body: "committed WAL data" }, cookie)).status).toBe(200);
 	expect((await stat(join(fixture.root, "comms.db-wal"))).size).toBeGreaterThan(32);
 	await cp(join(fixture.root, "comms.db"), join(fixture.root, "main-only.db"));
