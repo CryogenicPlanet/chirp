@@ -476,3 +476,37 @@ it("records boot auth and enrollment failures and app-down replies once without 
 	await delay(100);
 	expect((await query()).items).toHaveLength(4);
 }, 15000);
+
+it("assigns one durable update check per day to a read/write agent only", async (test) => {
+	const app = await launch(test);
+	await expect.poll(async () => (await app.state()).state).toBe("live");
+	const url = app.url + "/_boot/updates/claim";
+	const reader = await seedAgent(app.data, "reader");
+	const writer = await seedAgent(app.data, "writer", ["read", "write"]);
+	const second = await seedAgent(app.data, "other", ["read", "write"]);
+	const claim = (agent: typeof writer) => fetch(url, { method: "POST", headers: agent.headers });
+	expect((await fetch(url, { method: "POST" })).status).toBe(401);
+	expect((await app.fetch(url, { method: "POST" })).status).toBe(403);
+	expect((await claim(reader)).status).toBe(403);
+	expect((await fetch(url, { headers: writer.headers })).status).toBe(405);
+	expect(await (await fetch(app.url + "/_boot/updates/policy", { headers: writer.headers })).json()).toEqual({
+		policy: "ask",
+	});
+	const responses = await Promise.all([claim(writer), claim(second), claim(writer)]);
+	expect(responses.map((r) => r.status).sort()).toEqual([200, 204, 204]);
+	expect(await responses.find((r) => r.status === 200)?.json()).toEqual({
+		policy: "ask",
+		revision: null,
+	});
+	expect(await inspect(app.data, "SELECT value FROM settings WHERE key='update_claim'")).toHaveLength(1);
+	await inspect(app.data, "UPDATE settings SET value='0' WHERE key='update_claim'");
+	expect((await claim(second)).status).toBe(200);
+	const exited = once(app.processHandle, "exit");
+	app.processHandle.kill("SIGTERM");
+	await exited;
+	const restarted = await launch(test, "normal", false, { DATA_DIR: app.data });
+	await expect.poll(async () => (await restarted.state()).state).toBe("live");
+	expect(
+		(await fetch(restarted.url + "/_boot/updates/claim", { method: "POST", headers: writer.headers })).status,
+	).toBe(204);
+});

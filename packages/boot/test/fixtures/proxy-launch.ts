@@ -27,13 +27,14 @@ export async function launch(
 		await mkdir(join(directory, "data"));
 		await writeFile(join(directory, "data", "boot.config.json"), bootConfig, { mode: 0o600 });
 	}
+	const data = extraEnv.DATA_DIR ?? join(directory, "data");
 	const processHandle = spawn("bun", [join(import.meta.dirname, "launcher.ts")], {
 		env: {
 			...process.env,
 			ENTRY: actualServer ? join(import.meta.dirname, "../../../server/src/server.ts") : entry,
-			DATA_DIR: join(directory, "data"),
-			DATABASE_URL: `file:${join(directory, "data", "comms.db")}`,
-			BOOT_DATABASE_URL: `file:${join(directory, "data", "boot.db")}`,
+			DATA_DIR: data,
+			DATABASE_URL: `file:${join(data, "comms.db")}`,
+			BOOT_DATABASE_URL: `file:${join(data, "boot.db")}`,
 			...extraEnv,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
@@ -82,7 +83,7 @@ export async function launch(
 			{ timeout: 5000 },
 		)
 		.not.toBe("");
-	const { cookie, id } = await seedSession(join(directory, "data"));
+	const { cookie, id } = await seedSession(data);
 	const authenticatedFetch = sessionFetch(cookie);
 	const state = async () => {
 		const value: unknown = await (await authenticatedFetch(`${url}/_boot/status`)).json();
@@ -106,7 +107,7 @@ export async function launch(
 		processHandle,
 		cookie,
 		id,
-		data: join(directory, "data"),
+		data,
 		fetch: authenticatedFetch,
 		output: () => output,
 	};

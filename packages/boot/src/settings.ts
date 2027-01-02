@@ -21,7 +21,11 @@ const Receipt = Schema.Struct({
 	expires_at: Schema.Int,
 	binding: Schema.String,
 	proof: Schema.String,
-	result: Schema.Struct({ ...Settings.fields, event_retention: Schema.optionalKey(EventRetention) }),
+	result: Schema.Struct({
+		...Settings.fields,
+		update_policy: Schema.optionalKey(Settings.fields.update_policy),
+		event_retention: Schema.optionalKey(EventRetention),
+	}),
 });
 /** Authorization, policy, audit event and exact replay receipt have one SQL commit. */
 export const makeSettings = <E, R>(
@@ -61,6 +65,26 @@ export const makeSettings = <E, R>(
 		const current = readSettings.pipe(Effect.provideService(SqlClient.SqlClient, sql));
 		return {
 			settings: current,
+			// The timestamp is a dispatch, not evidence that the agent completed an upgrade.
+			claimUpdate: Effect.gen(function* () {
+				return yield* mutex.withPermit(
+					sql.withTransaction(
+						Effect.gen(function* () {
+							yield* lockBootWrite(sql);
+							const { update_policy: policy } = yield* current;
+							if (policy === "off") return null;
+							const row = (yield* sql`SELECT value FROM settings WHERE ${sql("key")}='update_claim'`.pipe(
+								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ value: Schema.String })))),
+							))[0];
+							const now = yield* Clock.currentTimeMillis;
+							if (row && now - (yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Int))(row.value)) < 86_400_000)
+								return null;
+							yield* save("update_claim", String(now));
+							return policy;
+						}),
+					),
+				);
+			}),
 			publicPaths: readPublicPaths.pipe(
 				Effect.provideService(SqlClient.SqlClient, sql),
 				Effect.orElseSucceed((): readonly string[] => []),
@@ -131,6 +155,7 @@ export const makeSettings = <E, R>(
 							const result = { ...before, ...params.patch, revision: before.revision + 1 };
 							if (!Number.isSafeInteger(result.revision)) return yield* refuse("invalid_request");
 							for (const [name, value] of [
+								["update_policy", result.update_policy],
 								["storage_policy", result.storage],
 								["public_paths", result.public_paths],
 								["settings_revision", result.revision],
