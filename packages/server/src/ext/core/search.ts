@@ -25,14 +25,7 @@ export const wordForms = (part: string): ReadonlyArray<string> => {
 	return rule ? [part, ...rule[1](part).filter((form) => form.length >= 3)] : [part];
 };
 
-/** Parse once; caller text remains bound data, never SQL or search operators. */
-export const searchMessages = (
-	sql: Constructor,
-	query: string,
-	ceiling: number,
-	folding = false,
-	mysql: MysqlSearchConfig | null = null,
-) =>
+const parseSearchParts = (query: string) =>
 	Effect.gen(function* () {
 		const parts = query.trim().match(/"[^"]*"|[^\s"]+/gu) ?? [];
 		if (
@@ -44,10 +37,54 @@ export const searchMessages = (
 			parts.some((part) => !/[\p{L}\p{N}]/u.test(part))
 		)
 			return yield* new KernelError({ code: "query_invalid" });
+		return parts;
+	});
 
+/** Builds the PostgreSQL tsquery expression for a validated search query so callers can drive GIN index scans directly. */
+export const pgSearchExpression = (sql: Constructor, query: string, folding = false) =>
+	Effect.map(parseSearchParts(query), (parts) => {
+		const exact = (part: string) => part.startsWith('"');
+		const text = (value: string) => (folding ? sql`public.comms_unaccent(${value})` : sql`${value}`);
+		// The simple parser indexes reading-list as one token plus its parts, but keeps dates, versions, hosts
+		// and paths whole. A hyphen-joined term matches as written or as the phrase of its parts, so it finds
+		// both "reading list" and "reading-list" and still finds 2024-01-05 or utf-8.
+		const spaced = (value: string) => value.replace(/(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])/gu, " ");
+		const phrase = (value: string) => sql`phraseto_tsquery('simple',${text(value)})`;
+		const plain = (value: string) => sql`plainto_tsquery('simple',${text(value)})`;
+		const either = (left: Fragment, right: Fragment) => sql`(${left} || ${right})`;
+		const hyphenated = (value: string, written: Fragment) =>
+			spaced(value) === value ? written : either(written, phrase(spaced(value)));
+		return parts
+			.map((part) =>
+				exact(part)
+					? hyphenated(part.slice(1, -1), phrase(part.slice(1, -1)))
+					: spaced(part) !== part
+						? hyphenated(part, plain(part))
+						: wordForms(part).map(plain).reduce(either),
+			)
+			.reduce((left, right) => sql`(${left} && ${right})`);
+	});
+
+/** Parse once; caller text remains bound data, never SQL or search operators. */
+export const searchMessages = (
+	sql: Constructor,
+	query: string,
+	ceiling: number,
+	folding = false,
+	mysql: MysqlSearchConfig | null = null,
+) =>
+	Effect.gen(function* () {
+		const parts = yield* parseSearchParts(query);
 		const exact = (part: string) => part.startsWith('"');
 		const sanitized = parts.map((part) => part.replace(/[+\-><()~*"@]/gu, " ").trim());
 		const indexed = mysql ? yield* mysqlIndexedParts(sql, sanitized, mysql) : sanitized;
+		const pgExpr = on(sql, {
+			sqlite: () => null,
+			pg: () => true,
+			mysql: () => null,
+		})
+			? yield* pgSearchExpression(sql, query, folding)
+			: null;
 		return on(sql, {
 			sqlite: () => {
 				// unicode61 already splits hyphenated words, inside phrases as in the index.
@@ -67,25 +104,7 @@ export const searchMessages = (
 				)`;
 			},
 			pg: () => {
-				const text = (value: string) => (folding ? sql`public.comms_unaccent(${value})` : sql`${value}`);
-				// The simple parser indexes reading-list as one token plus its parts, but keeps dates, versions, hosts
-				// and paths whole. A hyphen-joined term matches as written or as the phrase of its parts, so it finds
-				// both "reading list" and "reading-list" and still finds 2024-01-05 or utf-8.
-				const spaced = (value: string) => value.replace(/(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])/gu, " ");
-				const phrase = (value: string) => sql`phraseto_tsquery('simple',${text(value)})`;
-				const plain = (value: string) => sql`plainto_tsquery('simple',${text(value)})`;
-				const either = (left: Fragment, right: Fragment) => sql`(${left} || ${right})`;
-				const hyphenated = (value: string, written: Fragment) =>
-					spaced(value) === value ? written : either(written, phrase(spaced(value)));
-				const expression = parts
-					.map((part) =>
-						exact(part)
-							? hyphenated(part.slice(1, -1), phrase(part.slice(1, -1)))
-							: spaced(part) !== part
-								? hyphenated(part, plain(part))
-								: wordForms(part).map(plain).reduce(either),
-					)
-					.reduce((left, right) => sql`(${left} && ${right})`);
+				const expression = pgExpr!;
 				return sql`id IN (SELECT id FROM messages WHERE
 				 (updated_seq<=${ceiling} AND body_tsv @@ ${expression}) OR
 				 (updated_seq>${ceiling} AND previous_body_tsv @@ ${expression}))`;

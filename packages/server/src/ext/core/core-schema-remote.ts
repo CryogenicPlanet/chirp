@@ -2,7 +2,13 @@ import { reindexMentions, mentionsCurrent } from "./message-mentions.ts";
 import { protectionOwnershipOperation } from "../../kernel/protection-schema.ts";
 import { assertCoreIdentifierCollations } from "./core-identifier-schema.ts";
 import { on } from "@comms/storage/dialect";
-import { indexShape, remoteMigrate, tableShape, type RemoteStep } from "@comms/storage/remote-migrations";
+import {
+	indexShape,
+	pgIndexDefShape,
+	remoteMigrate,
+	tableShape,
+	type RemoteStep,
+} from "@comms/storage/remote-migrations";
 import { Effect, Schema } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import type { Statement } from "effect/unstable/sql/Statement";
@@ -334,6 +340,54 @@ export const remoteCoreSteps = (
 					),
 				),
 			],
+		},
+		{
+			id: 16,
+			name: "message_query_indexes",
+			operations: mysql
+				? []
+				: [
+						ddl(
+							"messages_tags_gin",
+							sql`CREATE INDEX messages_tags_gin ON messages USING gin (tags jsonb_path_ops)`,
+							pgIndexDefShape(
+								sql,
+								"messages",
+								"messages_tags_gin",
+								"CREATE INDEX messages_tags_gin ON public.messages USING gin (tags jsonb_path_ops)",
+							),
+						),
+						ddl(
+							"messages_mentions_gin",
+							sql`CREATE INDEX messages_mentions_gin ON messages USING gin ((mentions::jsonb) jsonb_path_ops)`,
+							pgIndexDefShape(
+								sql,
+								"messages",
+								"messages_mentions_gin",
+								"CREATE INDEX messages_mentions_gin ON public.messages USING gin (((mentions)::jsonb) jsonb_path_ops)",
+							),
+						),
+						ddl(
+							"messages_updated_seq_previous",
+							sql`CREATE INDEX messages_updated_seq_previous ON messages (updated_seq) WHERE previous IS NOT NULL`,
+							pgIndexDefShape(
+								sql,
+								"messages",
+								"messages_updated_seq_previous",
+								"CREATE INDEX messages_updated_seq_previous ON public.messages USING btree (updated_seq) WHERE (previous IS NOT NULL)",
+							),
+						),
+						ddl(
+							"messages_topic_seq_cover",
+							sql`CREATE INDEX messages_topic_seq_cover ON messages (topic, seq) INCLUDE (updated_seq, deleted_at)`,
+							pgIndexDefShape(
+								sql,
+								"messages",
+								"messages_topic_seq_cover",
+								"CREATE INDEX messages_topic_seq_cover ON public.messages USING btree (topic, seq) INCLUDE (updated_seq, deleted_at)",
+							),
+						),
+					],
 		},
 	];
 };

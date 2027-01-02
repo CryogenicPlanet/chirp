@@ -8,6 +8,6 @@ export const databaseLayer = (store: Store) =>
 		Effect.gen(function* () {
 			if (store._tag === "file") return clientLayer(store);
 			const tls = yield* Config.Boolean("DATABASE_TLS").pipe(Config.withDefault(false));
-			return advisoryClientLayer({ connection: yield* connectionOf(store, tls) });
+			return advisoryClientLayer({ connection: yield* connectionOf(store, tls), readPoolSize: 6 });
 		}),
 	);

@@ -1,6 +1,6 @@
 import { mysqlSearchConfig, type MysqlSearchConfig } from "./mysql-search-config.ts";
 import { postgresSearchMode } from "./core-search-schema.ts";
-import { searchMessages } from "./search.ts";
+import { pgSearchExpression, searchMessages } from "./search.ts";
 import { isDescendant, jsonArrayHas, jsonInt, jsonText, on } from "@comms/storage/dialect";
 import { Message, MessageInput } from "@comms/protocol/messages";
 import type { ErrorDetail } from "@comms/protocol/errors";
@@ -192,18 +192,19 @@ export const makeMessages = (
 								mysql: () => Effect.succeed(false),
 								pg: () => postgresSearchMode(sql).pipe(Effect.map((mode) => mode === "folded")),
 							});
-				const bodyMatch = input.q === undefined ? null : yield* searchMessages(sql, input.q, ceiling, folding, mysql);
+				const isPg = on(sql, { sqlite: () => false, pg: () => true, mysql: () => false });
 				// Caught-up polls (since === ceiling) or empty sequence windows cannot match any message.
+				// Validate search syntax first so invalid queries fail consistently even when caught up.
+				const pgQueryExpr = input.q === undefined || !isPg ? null : yield* pgSearchExpression(sql, input.q, folding);
+				const bodyMatch =
+					input.q === undefined || isPg ? null : yield* searchMessages(sql, input.q, ceiling, folding, mysql);
 				if (since === ceiling || (input.before !== undefined && input.before <= since + 1))
 					return { items: [], cursor: ceiling, timed_out: false, drained: false };
+				const seqUpper = input.before !== undefined ? Math.min(ceiling, input.before - 1) : ceiling;
+				const widePgWindow = isPg && seqUpper - since > 500;
 				const visibleDeleted = sql`CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "deleted_at")} ELSE deleted_at END`;
 				const visibleTags = sql`CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "tags")} ELSE ${on(sql, { sqlite: () => sql`tags`, pg: () => sql`tags::text`, mysql: () => sql`CAST(tags AS CHAR)` })} END`;
-				const filters: Array<Statement.Fragment> = [
-					sql`seq>${since}`,
-					sql`seq<=${ceiling}`,
-					sql`${visibleDeleted} IS NULL`,
-				];
-				if (input.before !== undefined) filters.push(sql`seq<${input.before}`);
+				const filters: Array<Statement.Fragment> = [sql`${visibleDeleted} IS NULL`];
 				// On SQLite (zero network RTT), checking deleted topics once avoids correlated per-row topic scans.
 				// On remote engines (PG/MySQL), keep everything in one round trip; with fixed ORDER BY + LIMIT,
 				// NOT EXISTS only evaluates against the returned page.
@@ -229,9 +230,44 @@ export const makeMessages = (
 						: input.recursive
 							? topicSubtree(sql, sql`topic`, input.topic)
 							: sql`topic=${input.topic}`;
+				// On PostgreSQL history reads (window > 500 seqs), drive GIN-indexed predicates through a narrow
+				// MATERIALIZED disjoint UNION ALL CTE (projecting only `seq`) so generic plans never abandon the
+				// GIN index for a backward `messages_seq` scan and never materialize 64 KB body/previous blobs.
+				// Narrow incremental polls (<= 500 seqs) scan `messages_seq` directly without scanning history.
+				const pgDriver = !widePgWindow
+					? null
+					: pgQueryExpr !== null
+						? {
+								kind: "q" as const,
+								current: sql`body_tsv @@ ${pgQueryExpr} AND updated_seq<=${ceiling}`,
+								previous: sql`previous_body_tsv @@ ${pgQueryExpr} AND updated_seq>${ceiling} AND previous IS NOT NULL`,
+							}
+						: input.tag !== undefined
+							? {
+									kind: "tag" as const,
+									current: sql`tags @> jsonb_build_array(${input.tag}::text) AND updated_seq<=${ceiling}`,
+									previous: sql`updated_seq>${ceiling} AND previous IS NOT NULL AND (previous::jsonb->'tags') @> jsonb_build_array(${input.tag}::text)`,
+								}
+							: targets.length > 0 && (topicMatch === null || input.all === true)
+								? {
+										kind: "mentions" as const,
+										current: sql`(${sql.or(targets.map((target) => sql`(mentions::jsonb) @> jsonb_build_array(${target}::text)`))}) AND updated_seq<=${ceiling}`,
+										previous: sql`updated_seq>${ceiling} AND previous IS NOT NULL AND (${sql.or(targets.map((target) => sql`(previous_mentions::jsonb) @> jsonb_build_array(${target}::text)`))})`,
+									}
+								: null;
+				if (pgDriver === null) {
+					filters.unshift(sql`seq>${since}`, sql`seq<=${ceiling}`);
+					if (input.before !== undefined) filters.push(sql`seq<${input.before}`);
+					if (pgQueryExpr !== null)
+						filters.push(
+							sql`((updated_seq<=${ceiling} AND body_tsv @@ ${pgQueryExpr}) OR (updated_seq>${ceiling} AND previous IS NOT NULL AND previous_body_tsv @@ ${pgQueryExpr}))`,
+						);
+				}
 				const mentionsExpr = sql`CASE WHEN updated_seq>${ceiling} THEN previous_mentions ELSE mentions END`;
 				const mentionMatch =
-					targets.length === 0 ? null : sql.or(targets.map((target) => jsonArrayHas(sql, mentionsExpr, target)));
+					targets.length === 0 || pgDriver?.kind === "mentions"
+						? null
+						: sql.or(targets.map((target) => jsonArrayHas(sql, mentionsExpr, target)));
 				if (topicMatch !== null && mentionMatch !== null)
 					filters.push(
 						input.all === true ? sql`(${topicMatch} AND ${mentionMatch})` : sql`(${topicMatch} OR ${mentionMatch})`,
@@ -240,16 +276,37 @@ export const makeMessages = (
 				else if (mentionMatch !== null) filters.push(mentionMatch);
 				if (excluded.length > 0) filters.push(sql`instance NOT IN ${sql.in(excluded)}`);
 				if (input.agent !== undefined) filters.push(sql`agent=${input.agent}`);
-				if (input.tag !== undefined) filters.push(jsonArrayHas(sql, visibleTags, input.tag));
+				if (input.tag !== undefined && pgDriver?.kind !== "tag")
+					filters.push(jsonArrayHas(sql, visibleTags, input.tag));
 				if (bodyMatch !== null) filters.push(bodyMatch);
-				const items = yield* sql`SELECT id,seq,topic,agent,instance,created_at,
+				const seqBounds: Array<Statement.Fragment> = [sql`seq>${since}`, sql`seq<=${ceiling}`];
+				if (input.before !== undefined) seqBounds.push(sql`seq<${input.before}`);
+				const items = yield* (
+					pgDriver !== null
+						? sql`WITH matched AS MATERIALIZED (
+   SELECT seq FROM messages WHERE ${pgDriver.current}
+   UNION ALL
+   SELECT seq FROM messages WHERE ${pgDriver.previous}
+   )
+   SELECT messages.id,messages.seq,messages.topic,messages.agent,messages.instance,messages.created_at,
+   CASE WHEN messages.updated_seq>${ceiling} THEN ${jsonText(sql, sql("messages.previous"), "body")} ELSE messages.body END AS body,
+   ${visibleTags} AS tags,
+   CASE WHEN messages.updated_seq>${ceiling} THEN ${jsonText(sql, sql("messages.previous"), "meta")} ELSE messages.meta::text END AS meta,
+   CASE WHEN messages.updated_seq>${ceiling} THEN ${jsonInt(sql, sql("messages.previous"), "edited_at")} ELSE messages.edited_at END AS edited_at,
+   ${visibleDeleted} AS deleted_at
+   FROM (SELECT seq FROM matched WHERE ${sql.and(seqBounds)} ORDER BY seq ${input.newest ? sql`DESC` : sql`ASC`}) m
+   JOIN messages ON messages.seq=m.seq
+   WHERE ${sql.and(filters)}
+   ORDER BY messages.seq ${input.newest ? sql`DESC` : sql`ASC`} LIMIT ${input.limit + 1}`
+						: sql`SELECT id,seq,topic,agent,instance,created_at,
    CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "body")} ELSE body END AS body,
    ${visibleTags} AS tags,
    CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "meta")} ELSE ${on(sql, { sqlite: () => sql`meta`, pg: () => sql`meta::text`, mysql: () => sql`CAST(meta AS CHAR)` })} END AS meta,
    CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "edited_at")} ELSE edited_at END AS edited_at,
    ${visibleDeleted} AS deleted_at
    FROM messages WHERE ${sql.and(filters)}
-   ORDER BY seq ${input.newest ? sql`DESC` : sql`ASC`} LIMIT ${input.limit + 1}`.pipe(Effect.flatMap(messageRows));
+   ORDER BY seq ${input.newest ? sql`DESC` : sql`ASC`} LIMIT ${input.limit + 1}`
+				).pipe(Effect.flatMap(messageRows));
 				const page = items.slice(0, input.limit);
 				const cursor = input.newest || items.length <= input.limit ? ceiling : (page.at(-1)?.seq ?? since);
 				return { items: input.newest ? page.reverse() : page, cursor, timed_out: false, drained: false };

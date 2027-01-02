@@ -378,9 +378,10 @@ export const authenticate = (auth: Auth["Service"], request: HttpServerRequest.H
 		if (!token) return yield* new AuthError({ code: "session_invalid" });
 		const session = yield* auth.authenticateSession(token);
 		const human: VerifiedIdentity = {
-			...session,
+			id: session.id,
+			expiresAt: session.expiresAt,
 			kind: "human",
-			agent: yield* auth.owner,
+			agent: session.owner ?? (yield* auth.owner),
 			label: "human",
 			scopes: ["read", "write", "fs"],
 		};

@@ -199,3 +199,23 @@ export const indexShape = (
 			return yield* new SchemaShapeError({ object: index });
 		return true;
 	});
+
+const pgIndexDefRows = Schema.Array(Schema.Struct({ valid: Schema.Boolean, def: Schema.String }));
+
+/** Verifies a PostgreSQL expression, partial, or INCLUDE index against its canonical pg_get_indexdef shape. */
+export const pgIndexDefShape = (sql: SqlClient, table: string, index: string, expectedDef: string) =>
+	Effect.gen(function* () {
+		const existing =
+			yield* sql`SELECT (i.indisvalid AND i.indisready) AS valid, pg_catalog.pg_get_indexdef(i.indexrelid) AS def
+			FROM pg_catalog.pg_class t
+			JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+			JOIN pg_catalog.pg_index i ON i.indrelid=t.oid
+			JOIN pg_catalog.pg_class x ON x.oid=i.indexrelid
+			WHERE n.nspname='public' AND t.relname=${table} AND x.relname=${index}`.pipe(
+				Effect.flatMap(Schema.decodeUnknownEffect(pgIndexDefRows)),
+			);
+		if (existing.length === 0) return false;
+		if (existing.length !== 1 || !existing[0]?.valid || existing[0].def !== expectedDef)
+			return yield* new SchemaShapeError({ object: index });
+		return true;
+	});

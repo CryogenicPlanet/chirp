@@ -69,6 +69,9 @@ const TopicActivity = (rows: ReadonlyArray<unknown>) => {
 		out,
 	);
 };
+const PendingMoveRows = Schema.decodeUnknownEffect(
+	Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
+);
 const RecentMessages = decodeStoredMessages;
 /** The path itself and every ancestor, exactly the paths `isDescendant` or equality would match. */
 const lineage = (path: string) => [path, ...Array.from(path.matchAll(/\//g), (match) => path.slice(0, match.index))];
@@ -94,9 +97,10 @@ export const makeTopics = (sql: SqlClient.SqlClient, read: Messages["Service"]["
 				const deleted = new Set(deletedTopics.map((row) => row.path));
 				const archivedPaths = new Set(archivedTopics.map((row) => row.path));
 				if (covered(path, deleted)) return yield* new KernelError({ code: "topic_not_found" });
-				const page = yield* pages.topic(path, depth, [...deleted]);
+				const rawMoves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`;
+				const pendingMoves = rawMoves.length === 0 ? [] : yield* PendingMoveRows(rawMoves);
 				// Compute each topic's max seq via loose index skip-scan (SQLite) or covering index GROUP BY (PG/MySQL),
-				// then count unread rows only for topics where last_seq > mark via messages_topic_seq range scans.
+				// then count unread rows only for topics where last_seq > mark via covering/range scans.
 				// Root and subtree reads are separate statements: a parameterized `path=''` test leaves a cached
 				// generic plan guessing at the row count, which on PostgreSQL chose a spilling sort.
 				const scope = (column: string) => (path === "" ? sql`1=1` : subtreeMatch(sql, sql`${sql(column)}`, path));
@@ -128,15 +132,54 @@ export const makeTopics = (sql: SqlClient.SqlClient, read: Messages["Service"]["
 								FROM topic_scan
 							)`,
 					pg: () =>
-						sql`WITH topic_max AS (
-							SELECT topic, MAX(seq) AS last_seq FROM messages WHERE seq<=${ceiling} AND ${scope("topic")} GROUP BY topic
-						)`,
+						path === ""
+							? sql`WITH RECURSIVE topic_scan(topic) AS (
+								SELECT MIN(topic) FROM messages
+								UNION ALL
+								SELECT (SELECT MIN(topic) FROM messages WHERE topic>topic_scan.topic) FROM topic_scan WHERE topic_scan.topic IS NOT NULL
+							),
+							topic_max AS (
+								SELECT topic, (SELECT MAX(seq) FROM messages WHERE topic=topic_scan.topic AND seq<=${ceiling}) AS last_seq
+								FROM topic_scan WHERE topic IS NOT NULL
+							),
+							unpublished AS MATERIALIZED (
+								SELECT topic, seq FROM messages
+								WHERE updated_seq>${ceiling} AND previous IS NOT NULL AND seq<=${ceiling}
+									AND ${jsonInt(sql, sql("previous"), "deleted_at")} IS NULL
+							)`
+							: sql`WITH topic_max AS (
+								SELECT topic, MAX(seq) AS last_seq FROM messages WHERE seq<=${ceiling} AND ${scope("topic")} GROUP BY topic
+							),
+							unpublished AS MATERIALIZED (
+								SELECT topic, seq FROM messages
+								WHERE updated_seq>${ceiling} AND previous IS NOT NULL AND seq<=${ceiling}
+									AND ${scope("topic")} AND ${jsonInt(sql, sql("previous"), "deleted_at")} IS NULL
+							)`,
 					mysql: () =>
 						sql`WITH topic_max AS (
 							SELECT topic, MAX(seq) AS last_seq FROM messages WHERE seq<=${ceiling} AND ${scope("topic")} GROUP BY topic
 						)`,
 				});
-				const activity = yield* sql`${topicMax},
+				const unreadCount = on(sql, {
+					sqlite: () =>
+						sql`(SELECT COUNT(*) FROM messages msg
+      WHERE msg.topic=m.topic AND msg.seq>m.mark AND msg.seq<=${ceiling}
+       AND (CASE WHEN msg.updated_seq>${ceiling} THEN ${jsonInt(sql, sql("msg.previous"), "deleted_at")} ELSE msg.deleted_at END) IS NULL)`,
+					pg: () =>
+						sql`((SELECT COUNT(*) FROM messages msg
+      WHERE msg.topic=m.topic AND msg.seq>m.mark AND msg.seq<=${ceiling}
+       AND msg.updated_seq<=${ceiling} AND msg.deleted_at IS NULL)
+     + (SELECT COUNT(*) FROM unpublished u WHERE u.topic=m.topic AND u.seq>m.mark))`,
+					mysql: () =>
+						sql`(SELECT COUNT(*) FROM messages msg
+      WHERE msg.topic=m.topic AND msg.seq>m.mark AND msg.seq<=${ceiling}
+       AND (CASE WHEN msg.updated_seq>${ceiling} THEN ${jsonInt(sql, sql("msg.previous"), "deleted_at")} ELSE msg.deleted_at END) IS NULL)`,
+				});
+				// Overlap the filesystem walk of /data/pages with the SQL activity rollup so disk stats add zero wall time.
+				const [page, activity] = yield* Effect.all(
+					[
+						pages.topic(path, depth, [...deleted], pendingMoves),
+						sql`${topicMax},
    marks AS (
     SELECT t.topic, t.last_seq, COALESCE(MAX(r.seq), 0) AS mark
     FROM topic_max t
@@ -146,11 +189,12 @@ export const makeTopics = (sql: SqlClient.SqlClient, read: Messages["Service"]["
    )
    SELECT m.topic, m.last_seq,
     CASE WHEN m.last_seq<=m.mark THEN 0
-     ELSE (SELECT COUNT(*) FROM messages msg
-      WHERE msg.topic=m.topic AND msg.seq>m.mark AND msg.seq<=${ceiling}
-       AND (CASE WHEN msg.updated_seq>${ceiling} THEN ${jsonInt(sql, sql("msg.previous"), "deleted_at")} ELSE msg.deleted_at END) IS NULL)
+     ELSE ${unreadCount}
     END AS unread
-   FROM marks m`.pipe(Effect.flatMap(TopicActivity));
+   FROM marks m`.pipe(Effect.flatMap(TopicActivity)),
+					],
+					{ concurrency: 2 },
+				);
 				const lastSeq = new Map<string, number>();
 				const unread = new Map<string, number>();
 				for (const group of activity) {

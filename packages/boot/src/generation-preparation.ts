@@ -138,6 +138,12 @@ export const layer = (options: { readonly dataDirectory: string; readonly depend
 									if (ancestor === root) break;
 									ancestor = path.dirname(ancestor);
 								}
+								yield* Effect.sync(() => {
+									if (typeof Bun !== "undefined") {
+										Bun.gc(true);
+										Bun.shrink();
+									}
+								});
 							}).pipe(
 								Effect.provideService(HeadroomPolicy, policy),
 								Effect.provideService(FileSystem.FileSystem, fs),

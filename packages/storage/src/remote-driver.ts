@@ -7,23 +7,31 @@ import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import { isSqlError, type SqlError } from "effect/unstable/sql/SqlError";
 import { type RemoteConnection, RemoteConnectionRejected } from "./remote-session.ts";
 
-export const open = (options: RemoteConnection, tag: string) => {
+export const open = (options: RemoteConnection, tag: string, maxConnections = 1, idleTimeout?: "30 seconds") => {
 	const common = {
 		host: options.host,
 		port: options.port,
 		database: options.database,
 		username: options.username,
 		password: options.password,
-		maxConnections: 1,
+		maxConnections,
 	};
 	const client: Effect.Effect<SqlClient, SqlError, Scope.Scope | Reactivity> =
 		options.engine === "pg"
-			? PgClient.make({ ...common, ssl: options.tls, applicationName: tag, multiplex: false, types: postgresTypes() })
+			? PgClient.make({
+					...common,
+					...(idleTimeout ? { idleTimeout } : {}),
+					ssl: options.tls,
+					applicationName: tag,
+					multiplex: false,
+					types: postgresTypes(),
+				})
 			: MysqlClient.make({
 					...common,
 					poolConfig: {
 						// mysql2 verifies the chain by default but requires this separate hostname check.
 						...(options.tls ? { ssl: { rejectUnauthorized: true, verifyIdentity: true } } : {}),
+						...(idleTimeout ? { idleTimeout: 30_000 } : {}),
 						connectAttributes: { comms_attempt: tag },
 						bigNumberStrings: true,
 						typeCast: mysqlTypeCast,

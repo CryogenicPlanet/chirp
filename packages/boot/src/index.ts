@@ -8,6 +8,7 @@ import { RecoveryRejected, recoveryIntents } from "./recovery-intents.ts";
 import { clientLayer } from "@comms/storage/client";
 import {
 	Cause,
+	Clock,
 	Config,
 	Context,
 	DateTime,
@@ -444,10 +445,56 @@ export const boot = Effect.fn("boot")(function* (options: ApplicationSource & { 
 		),
 		Effect.forkScoped,
 	);
-	yield* HttpRouter.add("*", "/*", Ref.get(installed).pipe(Effect.flatMap((runtime) => runtime.handle))).pipe(
-		(routes) => HttpRouter.serve(routes, { disableLogger: true }),
-		Layer.build,
-	);
+	const inFlight = yield* Ref.make(0);
+	const lastFinished = yield* Ref.make(0);
+	const activityGen = yield* Ref.make(0);
+	const reclaimPending = yield* Ref.make(false);
+	const reclaimSignal = yield* Ref.make(yield* Deferred.make<void>());
+	const idleReclaimMs = 10_000;
+	const shrinkHeap = Effect.sync(() => {
+		if (typeof Bun !== "undefined") {
+			Bun.gc(true);
+			Bun.shrink();
+		}
+	});
+	yield* Effect.gen(function* () {
+		while (true) {
+			const next = yield* Ref.get(reclaimSignal);
+			if (!(yield* Ref.get(reclaimPending)) || (yield* Ref.get(inFlight)) > 0) {
+				yield* Deferred.await(next);
+				continue;
+			}
+			const observed = yield* Ref.get(activityGen);
+			const elapsed = (yield* Clock.currentTimeMillis) - (yield* Ref.get(lastFinished));
+			if (elapsed < idleReclaimMs) {
+				yield* Effect.sleep(idleReclaimMs - elapsed);
+				continue;
+			}
+			if ((yield* Ref.get(inFlight)) > 0 || (yield* Ref.get(activityGen)) !== observed) continue;
+			yield* Ref.set(reclaimPending, false);
+			yield* shrinkHeap;
+		}
+	}).pipe(Effect.forkScoped);
+	const trackRequest = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+		Effect.acquireRelease(
+			Ref.update(inFlight, (count) => count + 1),
+			() =>
+				Effect.gen(function* () {
+					const remaining = yield* Ref.updateAndGet(inFlight, (count) => count - 1);
+					if (remaining === 0) {
+						yield* Ref.update(activityGen, (generation) => generation + 1);
+						yield* Ref.set(lastFinished, yield* Clock.currentTimeMillis);
+						yield* Ref.set(reclaimPending, true);
+						const previous = yield* Ref.getAndSet(reclaimSignal, yield* Deferred.make<void>());
+						yield* Deferred.succeed(previous, undefined);
+					}
+				}).pipe(Effect.uninterruptible),
+		).pipe(Effect.andThen(effect));
+	yield* HttpRouter.add(
+		"*",
+		"/*",
+		trackRequest(Ref.get(installed).pipe(Effect.flatMap((runtime) => runtime.handle))),
+	).pipe((routes) => HttpRouter.serve(routes, { disableLogger: true }), Layer.build);
 	// The private publication handler and its services stay alive until all database owners close.
 	yield* Effect.addFinalizer(() =>
 		Ref.set(phase, { _tag: "Stopping" }).pipe(
