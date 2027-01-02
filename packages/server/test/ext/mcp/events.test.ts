@@ -771,12 +771,38 @@ it("does not echo a replaced grant's posts across a multi-page drain", async (te
 }, 120000);
 
 it("merges a collected family onto the grant row when collect loses to replacement", async (test) => {
+	// Pause only the approved pending grant, after boot has returned its family and before the row update.
+	const collected = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let armed = false;
+	const gate = createServer((_request, response) => {
+		if (!armed) {
+			response.end();
+			return;
+		}
+		collected.resolve();
+		void release.promise.then(() => response.end());
+	});
+	gate.listen(0, "127.0.0.1");
+	await once(gate, "listening");
+	test.onTestFinished(() => {
+		release.resolve();
+		gate.closeAllConnections();
+		gate.close();
+	});
+	const address = gate.address();
+	if (!address || typeof address === "string") throw new Error("collect gate has no address");
 	const { fixture, app, cookie, post } = await installed(test, {
-		grants: (source) =>
-			source.replace(
-				"const next = yield* collected(ctx, row);",
-				'const next = yield* collected(ctx, row);\n\t\tyield* Effect.sleep("400 millis");',
-			),
+		grants: (source) => {
+			const anchor = "const next = yield* collected(ctx, row);";
+			expect(source).toContain(anchor);
+			return source.replace(
+				anchor,
+				`${anchor}
+			if (row.status === "pending" && next.status === "active")
+				yield* Effect.promise(() => fetch("http://127.0.0.1:${address.port}/collected"));`,
+			);
+		},
 	});
 	const granted = await authorize(app, cookie, "CAS lose client", "cas-bot", true);
 	const hook = await receiver(test);
@@ -810,15 +836,24 @@ it("merges a collected family onto the grant row when collect loses to replaceme
 	).items.find((item) => item.held_by === "mcp" && item.agent === "cas-bot" && !item.revoked)?.family;
 	expect(second).toMatch(/^f_/);
 	expect(second).not.toBe(first);
+	armed = true;
 	const collecting = granted.edit("connection_info");
-	await delay(200);
-	// request_editing reports a live/pending grant instead of replacing it; mark the row revoked so
-	// the tool asks boot for a new request while collect is still in its post-collect sleep.
-	await fixture.sql(`UPDATE example_mcp_grants SET status='revoked' WHERE client_id='${granted.clientId}'`);
-	expect(await granted.edit("request_editing")).toMatchObject({
-		result: { structuredContent: { status: "pending" } },
-	});
-	await collecting;
+	try {
+		await Promise.race([
+			collected.promise,
+			collecting.then(() => {
+				throw new Error("collection bypassed the gate");
+			}),
+		]);
+		// Mark the row revoked so request_editing replaces it instead of reporting the existing grant.
+		await fixture.sql(`UPDATE example_mcp_grants SET status='revoked' WHERE client_id='${granted.clientId}'`);
+		expect(await granted.edit("request_editing")).toMatchObject({
+			result: { structuredContent: { status: "pending" } },
+		});
+	} finally {
+		release.resolve();
+		await collecting;
+	}
 	const [grant] = decode(
 		Schema.Array(Schema.Struct({ families: Schema.NullOr(Schema.String) })),
 		await fixture.sql(`SELECT families FROM example_mcp_grants WHERE client_id='${granted.clientId}'`),
