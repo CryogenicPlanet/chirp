@@ -15,6 +15,11 @@ error: failed to download yallist@3.1.1: DNSResolveFailed
 describe("package download failures", () => {
 	it("reads the reason and host from each way Bun reports one", () => {
 		expect(downloadFailure(offline)).toEqual({ reason: "DNSResolveFailed", host: "registry.npmjs.org" });
+		for (const reason of ["403 Forbidden", "HTTP 4xx", "HTTP 5xx"])
+			expect(downloadFailure(`error: failed to download a@1.0.0: ${reason}\n  https://npm.example/a.tgz`)).toEqual({
+				reason,
+				host: "npm.example",
+			});
 		expect(downloadFailure("error: ConnectionRefused downloading tarball is-number@7.0.0")).toEqual({
 			reason: "ConnectionRefused",
 			host: null,
@@ -30,6 +35,7 @@ describe("package download failures", () => {
 			"",
 			"error: lockfile had changes, but lockfile is frozen",
 			"error: GET https://registry.npmjs.org/missing.tgz - 404",
+			"error: failed to download a@1.0.0: 404 Not Found\n  https://registry.npmjs.org/a.tgz",
 			'sudo: The "no new privileges" flag is set',
 		])
 			expect(downloadFailure(stderr)).toBe(null);

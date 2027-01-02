@@ -9,7 +9,8 @@ import { ChildError } from "./child-process.ts";
  * Only the host is kept: a registry URL can hold credentials.
  */
 export const downloadFailure = (stderr: string): { readonly reason: string; readonly host: string | null } | null => {
-	const listed = /^error: failed to download \S+: (\w+)\n\s+(https?:\/\/\S+)$/m.exec(stderr);
+	// A 404 is a wrong lockfile entry, which neither a retry nor network access fixes.
+	const listed = /^error: failed to download \S+: (?!404 )([^\n]+)\n\s+(https?:\/\/\S+)$/m.exec(stderr);
 	const refused = /^error: GET (https?:\/\/\S+) - (403|407|429|5\d\d)$/m.exec(stderr);
 	const single = /^error: (\w+) downloading (?:tarball|package manifest) /m.exec(stderr);
 	const reason = listed?.[1] ?? (refused ? `HTTP ${refused[2]}` : single?.[1]);

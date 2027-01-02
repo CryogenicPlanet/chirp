@@ -266,16 +266,15 @@ export const proxy = Effect.gen(function* () {
 				}
 				const unavailable = () => {
 					const diagnostic = identity?.kind === "human" || identity?.scopes.includes("fs");
-					const undownloaded =
-						diagnostic && safeState.error_code === "preparation_download_failed"
-							? downloadFailure(safeState.stderr)
-							: null;
+					const undownloaded = diagnostic && safeState.error_code === "preparation_download_failed";
+					// Redaction can hide the details; the recorded code still decides the answer.
+					const download = undownloaded ? downloadFailure(safeState.stderr) : null;
 					return HttpServerResponse.jsonUnsafe(
 						{
 							error: undownloaded
 								? {
 										code: "preparation_download_failed",
-										message: `Chirp could not download its packages from ${undownloaded.host ?? "its package registry"} (${undownloaded.reason}).`,
+										message: `Chirp could not download its packages from ${download?.host ?? "its package registry"}${download ? ` (${download.reason})` : ""}.`,
 										hint: childErrorPolicy.preparation_download_failed.hint,
 										retriable: true,
 									}
