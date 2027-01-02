@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Context, Effect, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import type { Constructor, Fragment, Identifier } from "effect/unstable/sql/Statement";
 
@@ -56,8 +56,7 @@ export const jsonInt = (sql: Constructor, column: Expression, key: string) =>
 export const jsonArrayHas = (sql: Constructor, column: Expression, value: string | null) =>
 	on(sql, {
 		sqlite: () => sql`EXISTS(SELECT 1 FROM json_each(${column}) WHERE value=${value})`,
-		pg: () =>
-			sql`EXISTS(SELECT 1 FROM jsonb_array_elements_text(${column}::jsonb) AS element(value) WHERE value=${value}::text)`,
+		pg: () => sql`(${value}::text IS NOT NULL AND ((${column})::jsonb @> jsonb_build_array(${value}::text)))`,
 		mysql: () => sql`JSON_CONTAINS(${column},JSON_QUOTE(${value}),'$')`,
 	});
 
@@ -99,20 +98,30 @@ export const lockRow = (sql: Constructor) =>
 		mysql: () => sql`FOR UPDATE`,
 	});
 
+/** Fiber-scoped marker allowing remote clients to route strictly read-only operations onto a bounded read pool. */
+export class ReadOnlyTransaction extends Context.Service<ReadOnlyTransaction, true>()(
+	"comms/storage/ReadOnlyTransaction",
+) {}
+
+/** Marks a strictly read-only effect to use the remote read pool when available (no-op on SQLite). */
+export const withReadConnection = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+	effect.pipe(Effect.provideService(ReadOnlyTransaction, true));
+
 /** Nested reads inherit the enclosing transaction's isolation, without changing it. */
 export const readTransaction = <A, E, R>(sql: SqlClient, effect: Effect.Effect<A, E, R>) =>
 	Effect.gen(function* () {
 		const nested = Option.isSome(yield* Effect.serviceOption(sql.transactionService));
-		return yield* sql.withTransaction(
+		const run = sql.withTransaction(
 			Effect.gen(function* () {
 				if (!nested)
 					yield* on(sql, {
 						sqlite: () => Effect.void,
-						pg: () => sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`.pipe(Effect.asVoid),
+						pg: () => sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`.pipe(Effect.asVoid),
 						// Client startup must assert MySQL REPEATABLE-READ; SET TRANSACTION inside BEGIN is invalid.
 						mysql: () => Effect.void,
 					});
 				return yield* effect;
 			}),
 		);
+		return yield* nested ? run : withReadConnection(run);
 	});

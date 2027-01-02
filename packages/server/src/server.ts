@@ -20,6 +20,7 @@ import { BunHttpServer, BunRuntime, BunServices } from "@effect/platform-bun";
 import { databaseLayer } from "./kernel/remote-database.ts";
 import { initializeRemoteKernelSchema } from "./kernel/schema.ts";
 import {
+	Clock,
 	Config,
 	Context,
 	type Crypto,
@@ -214,6 +215,35 @@ const server = Effect.gen(function* () {
 								),
 							),
 						);
+					const lastFinished = yield* Ref.make(0);
+					const activityGen = yield* Ref.make(0);
+					const reclaimPending = yield* Ref.make(false);
+					const reclaimSignal = yield* Ref.make(yield* Deferred.make<void>());
+					const idleReclaimMs = 10_000;
+					const shrinkHeap = Effect.sync(() => {
+						if (typeof Bun !== "undefined") {
+							Bun.gc(true);
+							Bun.shrink();
+						}
+					});
+					yield* Effect.gen(function* () {
+						while (true) {
+							const next = yield* Ref.get(reclaimSignal);
+							if (!(yield* Ref.get(reclaimPending)) || (yield* Ref.get(lifecycle.requests)) > 0) {
+								yield* Deferred.await(next);
+								continue;
+							}
+							const observed = yield* Ref.get(activityGen);
+							const elapsed = (yield* Clock.currentTimeMillis) - (yield* Ref.get(lastFinished));
+							if (elapsed < idleReclaimMs) {
+								yield* Effect.sleep(idleReclaimMs - elapsed);
+								continue;
+							}
+							if ((yield* Ref.get(lifecycle.requests)) > 0 || (yield* Ref.get(activityGen)) !== observed) continue;
+							yield* Ref.set(reclaimPending, false);
+							yield* shrinkHeap;
+						}
+					}).pipe(Effect.forkScoped);
 					yield* Ref.set(
 						installed,
 						Effect.gen(function* () {
@@ -248,10 +278,17 @@ const server = Effect.gen(function* () {
 								(admitted) =>
 									admitted
 										? Effect.gen(function* () {
-												yield* Ref.update(lifecycle.requests, (count) => count - 1);
+												const remaining = yield* Ref.updateAndGet(lifecycle.requests, (count) => count - 1);
 												if (mutation) yield* Ref.update(lifecycle.mutations, (count) => count - 1);
 												yield* lifecycle.activityChanged;
-											})
+												if (remaining === 0) {
+													yield* Ref.update(activityGen, (generation) => generation + 1);
+													yield* Ref.set(lastFinished, yield* Clock.currentTimeMillis);
+													yield* Ref.set(reclaimPending, true);
+													const previous = yield* Ref.getAndSet(reclaimSignal, yield* Deferred.make<void>());
+													yield* Deferred.succeed(previous, undefined);
+												}
+											}).pipe(Effect.uninterruptible)
 										: Effect.void,
 							);
 							if (!admitted) return HttpServerResponse.empty({ status: 503 });

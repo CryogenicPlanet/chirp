@@ -145,6 +145,7 @@ export const initialize = Effect.gen(function* () {
 				Effect.asVoid,
 			),
 		},
+		{ id: 16, name: "message_query_indexes", run: Effect.void },
 	];
 	const supported = steps(0).length;
 	yield* sql`PRAGMA busy_timeout = 2000`;

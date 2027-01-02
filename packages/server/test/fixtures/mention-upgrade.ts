@@ -50,6 +50,12 @@ await Effect.runPromise(
 			yield* sql`ALTER TABLE protected_sql_tables DROP COLUMN extension`;
 			yield* sql`ALTER TABLE protected_sql_tables DROP COLUMN migration`;
 			yield* sql`DROP TABLE seen`;
+			if (engine === "pg" || engine === "pglite") {
+				yield* sql`DROP INDEX messages_tags_gin`;
+				yield* sql`DROP INDEX messages_mentions_gin`;
+				yield* sql`DROP INDEX messages_updated_seq_previous`;
+				yield* sql`DROP INDEX messages_topic_seq_cover`;
+			}
 			yield* sql`DELETE FROM core_migrations WHERE migration_id>=13`;
 			if (engine === "sqlite") yield* sql`PRAGMA user_version=12`;
 			const prefix = yield* sql`SELECT * FROM core_migrations ORDER BY migration_id`;
@@ -105,6 +111,12 @@ await Effect.runPromise(
 			yield* sql`ALTER TABLE protected_sql_tables DROP COLUMN extension`;
 			yield* sql`ALTER TABLE protected_sql_tables DROP COLUMN migration`;
 			yield* sql`DROP TABLE seen`;
+			if (engine === "pg" || engine === "pglite") {
+				yield* sql`DROP INDEX messages_tags_gin`;
+				yield* sql`DROP INDEX messages_mentions_gin`;
+				yield* sql`DROP INDEX messages_updated_seq_previous`;
+				yield* sql`DROP INDEX messages_topic_seq_cover`;
+			}
 			yield* sql`DELETE FROM core_migrations WHERE migration_id>=13`;
 			if (engine === "sqlite") yield* sql`PRAGMA user_version=12`;
 			yield* initialize;

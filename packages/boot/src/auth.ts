@@ -1,3 +1,4 @@
+import { withReadConnection } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { makeSettings } from "./settings.ts";
 import { canonicalSettings } from "./settings-schema.ts";
@@ -61,6 +62,7 @@ const sessionRow = Schema.Struct({
 	id: Schema.String,
 	expires_at: Schema.Finite,
 	last_seen_at: Schema.NullOr(Schema.Finite),
+	owner: Schema.NullOr(Schema.String),
 });
 const sessionRows = Schema.decodeUnknownEffect(Schema.Array(sessionRow));
 const sessionLastSeenIntervalMs = 60_000;
@@ -540,10 +542,11 @@ const makeAuth = (config: AuthConfig) =>
 		const authenticateSession = Effect.fn("Auth.authenticateSession")(function* (token: string) {
 			const digest = yield* hash(token);
 			const now = yield* Clock.currentTimeMillis;
-			const rows =
-				yield* sql`SELECT id, expires_at, last_seen_at FROM sessions WHERE hash = ${digest} AND expires_at > ${now}`.pipe(
-					Effect.flatMap(sessionRows),
-				);
+			const rows = yield* withReadConnection(
+				sql`SELECT s.id, s.expires_at, s.last_seen_at,
+						(SELECT value FROM settings WHERE ${sql("key")} = 'owner_name') AS owner
+					FROM sessions s WHERE s.hash = ${digest} AND s.expires_at > ${now}`,
+			).pipe(Effect.flatMap(sessionRows));
 			const session = rows[0];
 			if (!session) return yield* refuse("session_invalid");
 			if (
@@ -553,7 +556,7 @@ const makeAuth = (config: AuthConfig) =>
 			) {
 				yield* sql`UPDATE sessions SET last_seen_at = ${now} WHERE id = ${session.id} AND expires_at > ${now}`;
 			}
-			return { id: session.id, expiresAt: session.expires_at };
+			return { id: session.id, expiresAt: session.expires_at, owner: session.owner };
 		});
 		const logout = Effect.fn("Auth.logout")(function* (token: string) {
 			const digest = yield* hash(token);

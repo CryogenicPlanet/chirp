@@ -59,16 +59,24 @@ const make = (directory: string) =>
 			);
 		// A listing applies visible's rule to every entry from one snapshot of pending moves and deleted
 		// topics, instead of one nested transaction per entry: a deep tree made thousands of round trips.
-		const visibility = (knownDeleted?: ReadonlyArray<string>) =>
+		const visibility = (
+			knownDeleted?: ReadonlyArray<string>,
+			knownMoves?: ReadonlyArray<{ readonly from_path: string; readonly to_path: string }>,
+		) =>
 			(knownDeleted !== undefined
 				? Effect.gen(function* () {
-						const rawMoves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`;
 						const moves =
-							rawMoves.length === 0
-								? []
-								: yield* Schema.decodeUnknownEffect(
-										Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
-									)(rawMoves);
+							knownMoves !== undefined
+								? knownMoves
+								: yield* Effect.gen(function* () {
+										const rawMoves =
+											yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`;
+										return rawMoves.length === 0
+											? []
+											: yield* Schema.decodeUnknownEffect(
+													Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
+												)(rawMoves);
+									});
 						const within = (name: string, ancestor: string) => name === ancestor || name.startsWith(`${ancestor}/`);
 						const related = (name: string, other: string) => within(name, other) || within(other, name);
 						return (name: string): Effect.Effect<void, PageRejected> =>
@@ -139,18 +147,23 @@ const make = (directory: string) =>
 			Effect.fn("Pages.entries")(function* (name: string) {
 				const target = yield* find(name);
 				if (target.type !== "Directory") return yield* new PageRejected({ code: "page_not_found" });
-				const names = yield* fs.readDirectory(target.absolute);
-				const result: Array<{ readonly name: string; readonly directory: boolean }> = [];
-				for (const child of names.sort()) {
-					const childName = name ? `${name}/${child}` : child;
-					const entry = yield* find(childName, target.absolute).pipe(
-						Effect.catchTag("PageRejected", (error) =>
-							error.code === "pages_unavailable" ? Effect.fail(error) : Effect.succeed(null),
-						),
-					);
-					if (entry) result.push({ name: child, directory: entry.type === "Directory" });
-				}
-				return result;
+				const names = (yield* fs.readDirectory(target.absolute)).sort();
+				const entries = yield* Effect.forEach(
+					names,
+					(child) => {
+						const childName = name ? `${name}/${child}` : child;
+						return find(childName, target.absolute).pipe(
+							Effect.map((entry) => ({ name: child, directory: entry.type === "Directory" })),
+							Effect.catchTag("PageRejected", (error) =>
+								error.code === "pages_unavailable" ? Effect.fail(error) : Effect.succeed(null),
+							),
+						);
+					},
+					{ concurrency: 16 },
+				);
+				return entries.filter(
+					(entry): entry is { readonly name: string; readonly directory: boolean } => entry !== null,
+				);
 			});
 		const load = (find: ReturnType<typeof locate>) =>
 			Effect.fn("Pages.read")(function* (name: string) {
@@ -163,8 +176,13 @@ const make = (directory: string) =>
 		const resolve = (name: string) => located(name);
 		const entries = list(located);
 		const read = load(located);
-		const topic = Effect.fn("Pages.topic")(function* (name: string, depth = 1, knownDeleted?: ReadonlyArray<string>) {
-			const find = locate(yield* visibility(knownDeleted));
+		const topic = Effect.fn("Pages.topic")(function* (
+			name: string,
+			depth = 1,
+			knownDeleted?: ReadonlyArray<string>,
+			knownMoves?: ReadonlyArray<{ readonly from_path: string; readonly to_path: string }>,
+		) {
+			const find = locate(yield* visibility(knownDeleted, knownMoves));
 			const listing = list(find);
 			const first = yield* listing(name).pipe(
 				Effect.catchTag("PageRejected", (error) =>

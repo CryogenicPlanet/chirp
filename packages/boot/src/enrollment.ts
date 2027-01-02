@@ -1,4 +1,4 @@
-import { on } from "@comms/storage/dialect";
+import { on, withReadConnection } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { readOwner, requireOwner } from "./owner.ts";
 import { authSecrets, refuse, committed, captureRefusal } from "./auth-primitives.ts";
@@ -368,11 +368,11 @@ export const makeEnrollment = <E, R>(
 				if (!validFamily(family) || !validExtensionName(extension)) return yield* refuse("grant_invalid");
 				const now = yield* Clock.currentTimeMillis;
 				const kind = heldKindPrefix + extension;
-				const rows = yield* sql`SELECT t.id,t.family,t.agent,t.label,t.scopes,t.expires_at,t.revoked_at,t.last_used_at
+				const rows = yield* withReadConnection(
+					sql`SELECT t.id,t.family,t.agent,t.label,t.scopes,t.expires_at,t.revoked_at,t.last_used_at
 						FROM tokens t JOIN enrollments e ON e.family=t.family
-						WHERE t.family=${family} AND t.kind='access' AND e.kind=${kind} AND e.status='collected'`.pipe(
-					Effect.flatMap(tokenAuthRows),
-				);
+						WHERE t.family=${family} AND t.kind='access' AND e.kind=${kind} AND e.status='collected'`,
+				).pipe(Effect.flatMap(tokenAuthRows));
 				const found = rows[0];
 				if (!found || rows.length !== 1 || found.revoked_at !== null) return yield* refuse("grant_invalid");
 				if (found.expires_at <= now) return yield* refuse("grant_expired");
@@ -425,10 +425,9 @@ export const makeEnrollment = <E, R>(
 				if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return yield* refuse("token_invalid");
 				const digest = yield* hash(token),
 					now = yield* Clock.currentTimeMillis;
-				const rows =
-					yield* sql`SELECT id,family,agent,label,scopes,expires_at,revoked_at,last_used_at FROM tokens WHERE hash=${digest} AND kind='access'`.pipe(
-						Effect.flatMap(tokenAuthRows),
-					);
+				const rows = yield* withReadConnection(
+					sql`SELECT id,family,agent,label,scopes,expires_at,revoked_at,last_used_at FROM tokens WHERE hash=${digest} AND kind='access'`,
+				).pipe(Effect.flatMap(tokenAuthRows));
 				const found = rows[0];
 				if (!found || found.revoked_at !== null) return yield* refuse("token_invalid");
 				if (found.expires_at <= now) return yield* refuse("token_expired");

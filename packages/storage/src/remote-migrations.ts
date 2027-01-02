@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import { on } from "./dialect.ts";
 import { tableShape } from "./schema-shape.ts";
-export { tableShape, indexShape, type ColumnShape } from "./schema-shape.ts";
+export { tableShape, indexShape, pgIndexDefShape, type ColumnShape } from "./schema-shape.ts";
 
 export class RemoteMigrationError extends Schema.TaggedError<RemoteMigrationError>()("RemoteMigrationError", {
 	code: Schema.Literals([

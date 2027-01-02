@@ -1,5 +1,6 @@
+import { ReadOnlyTransaction } from "./dialect.ts";
 import { hasUnsafeInteger } from "./remote-values.ts";
-import { Cause, Effect, Layer, Ref, Semaphore, Stream } from "effect";
+import { Cause, Effect, Layer, Option, Ref, Semaphore, Stream } from "effect";
 import * as Reactivity from "effect/unstable/reactivity/Reactivity";
 import { SqlClient, make } from "effect/unstable/sql/SqlClient";
 import type { Connection } from "effect/unstable/sql/SqlConnection";
@@ -33,8 +34,8 @@ const safeConnection = (connection: Connection): Connection => ({
 		),
 });
 
-/** One physical session owns all queries and transactions until this layer closes. */
-const pinnedClient = (connection: RemoteConnection, writing: boolean) =>
+/** One physical session owns all writes and transactions; optional bounded read pool serves ReadOnlyTransaction queries. */
+const pinnedClient = (connection: RemoteConnection, writing: boolean, readPoolSize = 0) =>
 	Effect.gen(function* () {
 		const raw = yield* open(connection, "chirp");
 		const pinned = yield* connectionFailure(raw.reserve, connection);
@@ -59,6 +60,12 @@ const pinnedClient = (connection: RemoteConnection, writing: boolean) =>
 			if (rows.length !== 1 || (rows[0]?.[0] !== true && rows[0]?.[0] !== 1))
 				return yield* failure("remote_writer_busy");
 		}
+		// Lazy PostgreSQL read pool closes idle connections after 30s and never acquires advisory write locks.
+		// PostgreSQL enforces REPEATABLE READ, READ ONLY per transaction; MySQL stays on the verified pinned session.
+		const readPool =
+			readPoolSize > 0 && connection.engine === "pg"
+				? yield* open(connection, "chirp-read", readPoolSize, "30 seconds")
+				: null;
 		const permit = yield* Semaphore.make(1);
 		const invalid = yield* Ref.make(false);
 		const safe = safeConnection(pinned);
@@ -75,24 +82,35 @@ const pinnedClient = (connection: RemoteConnection, writing: boolean) =>
 						),
 					),
 		};
-		const acquirer = Effect.acquireRelease(
-			Effect.gen(function* () {
-				yield* permit.take(1);
-				return yield* Effect.gen(function* () {
-					if (yield* Ref.get(invalid)) return yield* failure("remote_connection_failed");
-					return selected;
-				}).pipe(Effect.onError(() => permit.release(1)));
-			}),
-			() => permit.release(1),
-		);
+		const acquirer = Effect.gen(function* () {
+			if (readPool !== null && Option.isSome(yield* Effect.serviceOption(ReadOnlyTransaction))) {
+				const conn = yield* sanitized(readPool.reserve, "remote_connection_failed");
+				return safeConnection(conn);
+			}
+			return yield* Effect.acquireRelease(
+				Effect.gen(function* () {
+					yield* permit.take(1);
+					return yield* Effect.gen(function* () {
+						if (yield* Ref.get(invalid)) return yield* failure("remote_connection_failed");
+						return selected;
+					}).pipe(Effect.onError(() => permit.release(1)));
+				}),
+				() => permit.release(1),
+			);
+		});
 
 		return yield* make({ acquirer, compiler: compiler(connection.engine), spanAttributes: [] });
 	});
 
 /** Session advisory ownership is cooperative; unrelated SQL connections are not fenced. */
-export const advisoryClientLayer = (options: { readonly connection: RemoteConnection }) =>
-	Layer.effect(SqlClient, pinnedClient(options.connection, true)).pipe(Layer.provide(Reactivity.layer));
+export const advisoryClientLayer = (options: {
+	readonly connection: RemoteConnection;
+	readonly readPoolSize?: number;
+}) =>
+	Layer.effect(SqlClient, pinnedClient(options.connection, true, options.readPoolSize ?? 0)).pipe(
+		Layer.provide(Reactivity.layer),
+	);
 
 /** Scoped inspection client. Callers must use advisoryClientLayer for exclusive writes. */
 export const directClientLayer = (options: { readonly connection: RemoteConnection }) =>
-	Layer.effect(SqlClient, pinnedClient(options.connection, false)).pipe(Layer.provide(Reactivity.layer));
+	Layer.effect(SqlClient, pinnedClient(options.connection, false, 0)).pipe(Layer.provide(Reactivity.layer));

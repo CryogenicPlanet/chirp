@@ -8,7 +8,9 @@ type Configuration = Extract<Effect.Success<ReturnType<typeof databaseConfigurat
 
 export const remoteRuntime = (configuration: Configuration, _dataDirectory: string) =>
 	Effect.gen(function* () {
-		const services = yield* Layer.build(advisoryClientLayer({ connection: configuration.bootConnection }));
+		const services = yield* Layer.build(
+			advisoryClientLayer({ connection: configuration.bootConnection, readPoolSize: 4 }),
+		);
 		const bootSql = Context.get(services, SqlClient.SqlClient);
 		const access = <A, E, R>(
 			selected: RemoteStore,

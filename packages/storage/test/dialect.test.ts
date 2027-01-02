@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { Reactivity } from "effect/unstable/reactivity";
 import { SqlClient, Statement } from "effect/unstable/sql";
 import { expect, it } from "vitest";
@@ -57,7 +57,7 @@ it("binds JSON keys and preserves JSON null separately from the string null", ()
 			sql`SELECT ${dialect.jsonText(sql, sql("previous"), "body")}, ${dialect.jsonInt(sql, sql("previous"), "deleted_at")}, ${dialect.jsonArrayHas(sql, sql("tags"), "x'?")}`.compile();
 		expect(text).not.toContain("x'?");
 		expect(parameters).toContain("x'?");
-		if (name === "pg") expect(text).toContain("jsonb_array_elements_text");
+		if (name === "pg") expect(text).toContain("jsonb_build_array");
 		if (name === "mysql") {
 			expect(text).toContain("JSON_TYPE(JSON_EXTRACT");
 			expect(text).toContain("='NULL' THEN NULL ELSE JSON_UNQUOTE");
@@ -138,7 +138,7 @@ it("sets Postgres read isolation before queries and skips it under an existing t
 		);
 		expect(commands).toEqual([
 			"BEGIN",
-			...(name === "pg" ? ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"] : []),
+			...(name === "pg" ? ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"] : []),
 			"SELECT 1",
 			"SAVEPOINT effect_sql_1",
 			"SELECT 2",
@@ -150,4 +150,45 @@ it("sets Postgres read isolation before queries and skips it under an existing t
 			"COMMIT",
 		]);
 	}
+});
+
+it("marks top-level readTransaction and withReadConnection for read-pool routing without leaking to writer queries", async () => {
+	const routed: Array<string> = [];
+	await Effect.runPromise(
+		Effect.gen(function* () {
+			const sql = yield* SqlClient.make({
+				acquirer: Effect.gen(function* () {
+					const pool = Option.isSome(yield* Effect.serviceOption(dialect.ReadOnlyTransaction)) ? "read" : "writer";
+					const execute = (text: string) =>
+						Effect.sync(() => {
+							if (text.startsWith("SELECT")) routed.push(`${pool}:${text}`);
+							return [];
+						});
+					return {
+						execute,
+						executeRaw: execute,
+						executeUnprepared: execute,
+						executeValues: execute,
+						executeValuesUnprepared: execute,
+						executeStream: () => Stream.empty,
+					};
+				}),
+				compiler: compiler("pg"),
+				spanAttributes: [],
+			});
+			yield* sql`SELECT 0`;
+			yield* dialect.withReadConnection(sql`SELECT 1`);
+			yield* dialect.readTransaction(sql, sql`SELECT 2`);
+			yield* sql.withTransaction(sql`SELECT 3`.pipe(Effect.andThen(dialect.readTransaction(sql, sql`SELECT 4`))));
+			yield* sql`SELECT 5`;
+		}).pipe(Effect.provide(Reactivity.layer), Effect.scoped),
+	);
+	expect(routed).toEqual([
+		"writer:SELECT 0",
+		"read:SELECT 1",
+		"read:SELECT 2",
+		"writer:SELECT 3",
+		"writer:SELECT 4",
+		"writer:SELECT 5",
+	]);
 });
