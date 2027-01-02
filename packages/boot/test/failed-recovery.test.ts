@@ -346,3 +346,41 @@ it("exposes adoption status only after authentication and surfaces preidentity u
 	expect(await env.sql("PRAGMA user_version")).toEqual([{ user_version: 16 }]);
 	expect(await env.sql("SELECT * FROM cutover")).toEqual(journal);
 });
+
+it("tells a signed-in person that a first start could not download its packages", async (test) => {
+	const env = await fixture(test);
+	// Nothing listens on port 1, so the real installer fails to download this package.
+	await writeFile(join(env.root, "seed/package.json"), '{"name":"seed","dependencies":{"is-number":"7.0.0"}}');
+	await writeFile(
+		join(env.root, "seed/bun.lock"),
+		JSON.stringify({
+			lockfileVersion: 1,
+			workspaces: { "": { name: "seed", dependencies: { "is-number": "7.0.0" } } },
+			packages: {
+				"is-number": [
+					"is-number@7.0.0",
+					"http://127.0.0.1:1/is-number-7.0.0.tgz",
+					{},
+					"sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+				],
+			},
+		}),
+	);
+	const board = await env.start(false);
+	await expect
+		.poll(board.status, { timeout: 40000, interval: 500 })
+		.toMatchObject({ child: { state: "failed", error_code: "preparation_download_failed" } });
+	const response = await board.call(board.url);
+	expect(response.status).toBe(503);
+	expect(await response.json()).toMatchObject({
+		error: {
+			code: "preparation_download_failed",
+			message: expect.stringContaining("ConnectionRefused"),
+			hint: expect.stringContaining("outbound internet access"),
+			retriable: true,
+		},
+		child: { stderr: expect.stringContaining("is-number@7.0.0") },
+	});
+	// A visitor who is not signed in learns nothing about the server.
+	expect((await fetch(board.url)).status).toBe(401);
+}, 60000);

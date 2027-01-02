@@ -170,10 +170,12 @@ clearTimeout(timeout);
 process.exit(code);
 JS
 docker exec -i "$container" bun - <<'JS'
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 for (const name of ["first", "second"]) {
   const workspace = `/data/cache/.prepare-${name}/workspace`;
   mkdirSync(workspace, {recursive:true});
+  // A failed download leaves links like this one; they must not stop ownership changes partway.
+  symlinkSync("missing", `${workspace}/dangling`);
   writeFileSync(`${workspace}/package.json`, JSON.stringify({name:"cache-fixture", dependencies:{"is-number":"7.0.0"}}));
   writeFileSync(`${workspace}/bun.lock`, JSON.stringify({lockfileVersion:2,configVersion:1,workspaces:{"":{name:"cache-fixture",dependencies:{"is-number":"7.0.0"}}},packages:{"is-number":["is-number@7.0.0","",{},"sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng=="]}}));
 }

@@ -55,6 +55,11 @@ export const childErrorPolicy = {
 	keeper_closure_unproven: recovery,
 	preparation_build_failed: source,
 	preparation_build_timeout: source,
+	preparation_download_failed: {
+		status: 503,
+		retriable: true,
+		hint: "Allow this server outbound internet access (DNS and HTTPS) to its package registry, then retry. If the board has never started, restart its container instead, and keep the data volume: it holds your sign-in.",
+	},
 	preparation_group_closure_unproven: recovery,
 	preparation_group_probe_failed: recovery,
 	preparation_install_failed: source,

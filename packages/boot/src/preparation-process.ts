@@ -1,8 +1,22 @@
 import { redactHex } from "./auth-primitives.ts";
 import { PreparationConfiguration } from "./keeper-configuration.ts";
-import { Config, Context, Effect, Layer, Path, type PlatformError, Ref, Schema, Stream } from "effect";
+import { Config, Context, Effect, Fiber, Layer, Path, type PlatformError, Ref, Schedule, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { ChildError } from "./child-process.ts";
+
+/**
+ * Why Bun's install could not download a package, and from which host when Bun says so. Null for any other failure.
+ * Only the host is kept: a registry URL can hold credentials.
+ */
+export const downloadFailure = (stderr: string): { readonly reason: string; readonly host: string | null } | null => {
+	const listed = /^error: failed to download \S+: (\w+)\n\s+(https?:\/\/\S+)$/m.exec(stderr);
+	const refused = /^error: GET (https?:\/\/\S+) - (403|407|429|5\d\d)$/m.exec(stderr);
+	const single = /^error: (\w+) downloading (?:tarball|package manifest) /m.exec(stderr);
+	const reason = listed?.[1] ?? (refused ? `HTTP ${refused[2]}` : single?.[1]);
+	if (reason === undefined) return null;
+	const url = listed?.[2] ?? refused?.[1] ?? "";
+	return { reason, host: URL.canParse(url) ? new URL(url).host : null };
+};
 
 /** Fixed subprocess commands; scope interruption also closes the keeper's pipe.
  * No app lifecycle scripts, inherited credentials, or editable entry in boot. */
@@ -59,7 +73,7 @@ export const layer = Layer.effect(
 									Effect.ignore,
 								),
 							);
-						yield* child.stderr.pipe(
+						const reading = yield* child.stderr.pipe(
 							Stream.decodeText(),
 							Stream.runForEach((chunk) => Ref.update(stderr, (value) => (value + chunk).slice(-8192))),
 							Effect.forkScoped,
@@ -74,7 +88,11 @@ export const layer = Layer.effect(
 								orElse: () => Effect.fail(new ChildError({ code: `preparation_${operation}_timeout` })),
 							}),
 						);
-						if (code !== 0) return yield* new ChildError({ code: `preparation_${operation}_failed` });
+						// The reason can still be in the pipe when the process exits. A descendant may hold it open, so wait briefly.
+						if (code !== 0) {
+							yield* Fiber.join(reading).pipe(Effect.timeout("1 second"), Effect.ignore);
+							return yield* new ChildError({ code: `preparation_${operation}_failed` });
+						}
 					}),
 				).pipe(
 					Effect.catchCause((cause) => {
@@ -83,16 +101,26 @@ export const layer = Layer.effect(
 							return Effect.failCause(cause);
 						const error = reason.error;
 						return Effect.gen(function* () {
+							const output = redactHex(yield* Ref.get(stderr));
+							const undownloaded = error.code === "preparation_install_failed" && downloadFailure(output) !== null;
 							return yield* new ChildError({
-								code: error.code,
-								stderr: redactHex(yield* Ref.get(stderr)),
+								code: undownloaded ? "preparation_download_failed" : error.code,
+								stderr: output,
 							});
 						});
 					}),
 				);
 			});
 		return PreparationProcess.of({
-			install: (workspace) => run("install", workspace, ""),
+			// A brief network failure should not end a first start. Packages already downloaded stay in the cache.
+			install: (workspace) =>
+				run("install", workspace, "").pipe(
+					Effect.retry({
+						while: (error) => Schema.is(ChildError)(error) && error.code === "preparation_download_failed",
+						schedule: Schedule.exponential("2 seconds"),
+						times: 3,
+					}),
+				),
 			build: (workspace, output) => run("build", workspace, output),
 		});
 	}),

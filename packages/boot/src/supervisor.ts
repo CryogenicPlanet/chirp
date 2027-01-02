@@ -39,6 +39,7 @@ export interface ChildStatus {
 	readonly pid: number | null;
 	readonly port: number | null;
 	readonly error: string | null;
+	readonly error_code?: ChildError["code"] | null;
 	readonly stderr: string;
 	readonly identity_error?: EventError["identity"] | null;
 }
@@ -144,11 +145,14 @@ export const supervise = Effect.fn("supervise")(function* (
 	const fail = (cause: Cause.Cause<unknown>) =>
 		Ref.update(status, (state): ChildStatus => {
 			const error = Cause.findError(cause);
+			const failure = error._tag === "Success" && Schema.is(ChildError)(error.success) ? error.success : null;
 			return {
 				...state,
 				state: "failed",
 				error: redact(Cause.pretty(cause)),
-				stderr: redact(state.stderr),
+				error_code: failure?.code ?? null,
+				// A failure before any child started carries its own output, such as the installer's.
+				stderr: redact(failure?.stderr ?? state.stderr),
 				// Only authenticated status exposes these validated fields; no new store read is needed.
 				identity_error:
 					error._tag === "Success" && Schema.is(EventError)(error.success) ? (error.success.identity ?? null) : null,
