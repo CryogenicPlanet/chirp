@@ -1,7 +1,7 @@
 import { mysqlSearchConfig, type MysqlSearchConfig } from "./mysql-search-config.ts";
 import { postgresSearchMode } from "./core-search-schema.ts";
 import { searchMessages } from "./search.ts";
-import { isDescendant, jsonArrayHas, nullable, on } from "@comms/storage/dialect";
+import { isDescendant, jsonArrayHas, jsonInt, jsonText, on } from "@comms/storage/dialect";
 import { Message, MessageInput } from "@comms/protocol/messages";
 import type { ErrorDetail } from "@comms/protocol/errors";
 import { Publication } from "../../kernel/publication.ts";
@@ -10,7 +10,7 @@ import { StoredMessage } from "./stored-message.ts";
 import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { PageMoveIO } from "./topic-page-continuation.ts";
 import { Context, Crypto, DateTime, Effect, Layer, Schema } from "effect";
-import { SqlClient } from "effect/unstable/sql";
+import { SqlClient, type Statement } from "effect/unstable/sql";
 import { type EventRecord } from "@comms/protocol/events";
 import { BootChannel, KernelError } from "../../kernel/boot-channel.ts";
 import { type TopicMetaInput, type TopicArchiveInput } from "@comms/protocol/topic-operations";
@@ -18,13 +18,22 @@ import { mutateTopic } from "./topic-operations.ts";
 import { type MessagePatch } from "@comms/protocol/message-patch";
 import { mutateMessage } from "./message-operations.ts";
 import { publishedMessages } from "./published-messages.ts";
+import { publishedTopics } from "./published-topics.ts";
 import { markRead } from "./read-marks.ts";
 import { moveTopic } from "./topic-move.ts";
 import { mentionsIn } from "./message-mentions.ts";
 import type { MessageQuery } from "../../kernel/extension-capabilities.ts";
 
 const messageRows = Schema.decodeUnknownEffect(Schema.Array(StoredMessage));
+const deletedPathRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ path: Schema.String })));
 const jsonObject = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
+/** Indexed range scan for descendants on SQLite BINARY collation ('/' is 0x2F, '0' is 0x30). */
+const topicSubtree = (sql: SqlClient.SqlClient, column: Statement.Fragment, prefix: string) =>
+	on(sql, {
+		sqlite: () => sql`(${column}=${prefix} OR (${column}>=${`${prefix}/`} AND ${column}<${`${prefix}0`}))`,
+		pg: () => sql`(${column}=${prefix} OR ${isDescendant(sql, column, prefix)})`,
+		mysql: () => sql`(${column}=${prefix} OR ${isDescendant(sql, column, prefix)})`,
+	});
 /** Core domain operations consume the same SQL/read/mutation capabilities exposed to extensions. */
 export const makeMessages = (
 	sql: SqlClient.SqlClient,
@@ -175,16 +184,6 @@ export const makeMessages = (
 				const targets = input.mentions ?? [];
 				if (targets.length > 32 || targets.some((target) => !target.startsWith("@") || !validTopic(target)))
 					return yield* new KernelError({ code: "query_invalid" });
-				const topicMatch = sql`(topic=${input.topic ?? null} OR ${input.recursive ? 1 : 0}=1 AND ${isDescendant(sql, sql("topic"), input.topic ?? "")})`;
-				const mentions = sql`CASE WHEN mention_source.updated_seq>${ceiling} THEN mention_source.previous_mentions ELSE mention_source.mentions END`;
-				const mentionMatch =
-					targets.length === 0
-						? sql`1=0`
-						: sql`EXISTS (SELECT 1 FROM messages mention_source WHERE mention_source.id=visible_messages.id AND ${sql.or(targets.map((target) => jsonArrayHas(sql, mentions, target)))})`;
-				const addressed =
-					input.all === true && input.topic !== undefined && targets.length > 0
-						? sql`(${topicMatch} AND ${mentionMatch})`
-						: sql`((${input.topic === undefined && targets.length === 0 ? 1 : 0}=1) OR ${topicMatch} OR ${mentionMatch})`;
 				const folding =
 					input.q === undefined
 						? false
@@ -193,18 +192,64 @@ export const makeMessages = (
 								mysql: () => Effect.succeed(false),
 								pg: () => postgresSearchMode(sql).pipe(Effect.map((mode) => mode === "folded")),
 							});
-				const bodyMatch =
-					input.q === undefined ? sql`1=1` : yield* searchMessages(sql, input.q, ceiling, folding, mysql);
-				const items =
-					yield* sql`WITH visible_messages AS (${publishedMessages(sql, ceiling)}) SELECT * FROM visible_messages WHERE deleted_at IS NULL AND seq>${since} AND seq<=${ceiling} AND seq<${input.before ?? Number.MAX_SAFE_INTEGER}
-   AND ${addressed}
-   AND ${excluded.length === 0 ? sql`1=1` : sql`instance NOT IN ${sql.in(excluded)}`}
-   AND (${nullable(sql, input.agent ?? null)} IS NULL OR agent=${input.agent ?? null})
-   AND (${nullable(sql, input.tag ?? null)} IS NULL OR ${jsonArrayHas(sql, sql("visible_messages.tags"), input.tag ?? null)})
-   AND ${bodyMatch}
-   ORDER BY CASE WHEN ${input.newest ? 1 : 0}=1 THEN -seq ELSE seq END LIMIT ${input.limit + 1}`.pipe(
-						Effect.flatMap(messageRows),
+				const bodyMatch = input.q === undefined ? null : yield* searchMessages(sql, input.q, ceiling, folding, mysql);
+				// Caught-up polls (since === ceiling) or empty sequence windows cannot match any message.
+				if (since === ceiling || (input.before !== undefined && input.before <= since + 1))
+					return { items: [], cursor: ceiling, timed_out: false, drained: false };
+				const visibleDeleted = sql`CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "deleted_at")} ELSE deleted_at END`;
+				const visibleTags = sql`CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "tags")} ELSE ${on(sql, { sqlite: () => sql`tags`, pg: () => sql`tags::text`, mysql: () => sql`CAST(tags AS CHAR)` })} END`;
+				const filters: Array<Statement.Fragment> = [
+					sql`seq>${since}`,
+					sql`seq<=${ceiling}`,
+					sql`${visibleDeleted} IS NULL`,
+				];
+				if (input.before !== undefined) filters.push(sql`seq<${input.before}`);
+				// On SQLite (zero network RTT), checking deleted topics once avoids correlated per-row topic scans.
+				// On remote engines (PG/MySQL), keep everything in one round trip; with fixed ORDER BY + LIMIT,
+				// NOT EXISTS only evaluates against the returned page.
+				const deletedTopics = on(sql, {
+					sqlite: () => true,
+					pg: () => false,
+					mysql: () => false,
+				})
+					? yield* sql`SELECT path FROM topics WHERE (updated_seq<=${ceiling} AND deleted_at IS NOT NULL) OR (updated_seq>${ceiling} AND previous IS NOT NULL AND ${jsonInt(sql, sql("previous"), "deleted_at")} IS NOT NULL)`.pipe(
+							Effect.flatMap(deletedPathRows),
+						)
+					: null;
+				if (deletedTopics === null || deletedTopics.length > 64) {
+					filters.push(
+						sql`NOT EXISTS(SELECT 1 FROM (${publishedTopics(sql, ceiling)}) t WHERE t.deleted_at IS NOT NULL AND (messages.topic=t.path OR ${isDescendant(sql, sql("messages.topic"), sql("t.path"))}))`,
 					);
+				} else if (deletedTopics.length > 0) {
+					filters.push(sql`NOT (${sql.or(deletedTopics.map((row) => topicSubtree(sql, sql`topic`, row.path)))})`);
+				}
+				const topicMatch =
+					input.topic === undefined
+						? null
+						: input.recursive
+							? topicSubtree(sql, sql`topic`, input.topic)
+							: sql`topic=${input.topic}`;
+				const mentionsExpr = sql`CASE WHEN updated_seq>${ceiling} THEN previous_mentions ELSE mentions END`;
+				const mentionMatch =
+					targets.length === 0 ? null : sql.or(targets.map((target) => jsonArrayHas(sql, mentionsExpr, target)));
+				if (topicMatch !== null && mentionMatch !== null)
+					filters.push(
+						input.all === true ? sql`(${topicMatch} AND ${mentionMatch})` : sql`(${topicMatch} OR ${mentionMatch})`,
+					);
+				else if (topicMatch !== null) filters.push(topicMatch);
+				else if (mentionMatch !== null) filters.push(mentionMatch);
+				if (excluded.length > 0) filters.push(sql`instance NOT IN ${sql.in(excluded)}`);
+				if (input.agent !== undefined) filters.push(sql`agent=${input.agent}`);
+				if (input.tag !== undefined) filters.push(jsonArrayHas(sql, visibleTags, input.tag));
+				if (bodyMatch !== null) filters.push(bodyMatch);
+				const items = yield* sql`SELECT id,seq,topic,agent,instance,created_at,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "body")} ELSE body END AS body,
+   ${visibleTags} AS tags,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "meta")} ELSE ${on(sql, { sqlite: () => sql`meta`, pg: () => sql`meta::text`, mysql: () => sql`CAST(meta AS CHAR)` })} END AS meta,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "edited_at")} ELSE edited_at END AS edited_at,
+   ${visibleDeleted} AS deleted_at
+   FROM messages WHERE ${sql.and(filters)}
+   ORDER BY seq ${input.newest ? sql`DESC` : sql`ASC`} LIMIT ${input.limit + 1}`.pipe(Effect.flatMap(messageRows));
 				const page = items.slice(0, input.limit);
 				const cursor = input.newest || items.length <= input.limit ? ceiling : (page.at(-1)?.seq ?? since);
 				return { items: input.newest ? page.reverse() : page, cursor, timed_out: false, drained: false };

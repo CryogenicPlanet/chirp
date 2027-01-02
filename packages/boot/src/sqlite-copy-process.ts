@@ -134,7 +134,10 @@ export const sqliteCopyProcess = (source: string, directory: string) =>
 						yield* sql`INSERT INTO settings(key,value) VALUES('sqlite_copy',${Schema.encodeSync(Schema.fromJsonString(SqliteCopyIntent))(intent)})`;
 						const scope = yield* Scope.make();
 						const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
-						const entry = yield* path.fromFileUrl(new URL(`./sqlite-copy-keeper.${extension}`, import.meta.url));
+						const siblingEntry = yield* path.fromFileUrl(new URL(`./sqlite-copy-keeper.${extension}`, import.meta.url));
+						const entry = (yield* fs.exists(siblingEntry))
+							? siblingEntry
+							: yield* path.fromFileUrl(new URL(`../../boot/dist/sqlite-copy-keeper.js`, import.meta.url));
 						return yield* Effect.gen(function* () {
 							const handle = yield* spawner
 								.spawn(

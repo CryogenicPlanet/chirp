@@ -92,6 +92,12 @@ export const layer = (options: { readonly dataDirectory: string; readonly depend
 													'board_directory_upgrade_required: update the child to read BOARD_DIRECTORY and declare comms.board_directory="environment-v1" in package.json before rebuilding UI',
 											});
 									}
+									const runtimeCapability = Schema.Struct({
+										comms: Schema.Struct({ runtime_bundle: Schema.Literal("splitting-v1") }),
+									});
+									const supportsRuntimeBundle =
+										(yield* Schema.decodeEffect(Schema.fromJsonString(runtimeCapability))(manifest).pipe(Effect.result))
+											._tag === "Success";
 									const cache = path.join(root, "cache");
 									yield* fs.makeDirectory(cache, { recursive: true, mode: 0o750 });
 									const temporary = yield* fs.makeTempDirectoryScoped({ directory: cache, prefix: ".prepare-" });
@@ -102,8 +108,19 @@ export const layer = (options: { readonly dataDirectory: string; readonly depend
 									yield* commands.install(work);
 									const dependencies = path.join(work, "node_modules");
 									if (!(yield* fs.exists(dependencies))) yield* fs.makeDirectory(dependencies);
-									// Copy before editable Vite runs: build mutations must not change runtime dependencies.
+									// Copy dependencies and bundle server runtime BEFORE editable Vite runs:
+									// build mutations must not change runtime dependencies or executable server bundles.
 									yield* copyPreparedTree(dependencies, path.join(snapshot, "node_modules"), work);
+									if (supportsRuntimeBundle && (yield* fs.exists(path.join(work, "server.ts")))) {
+										const runtimeOutput = path.join(work, "runtime");
+										yield* fs.remove(runtimeOutput, { recursive: true, force: true });
+										yield* headroom.check();
+										yield* commands.runtime(work, runtimeOutput);
+										if (yield* fs.exists(path.join(runtimeOutput, "server.js"))) {
+											yield* copySource(runtimeOutput, `${snapshot}.runtime`);
+											yield* syncPreparedTree(`${snapshot}.runtime`);
+										}
+									}
 									if (hasUi) {
 										const output = path.join(work, "board");
 										yield* headroom.check();

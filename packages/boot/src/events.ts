@@ -286,6 +286,31 @@ const make = Effect.fn("Events")(function* (
 					}),
 				)
 				.pipe(Effect.ensuring(notify)),
+		writeBootBatch: (records: ReadonlyArray<Omit<typeof EventRecord.Type, "seq">>) =>
+			records.length === 0
+				? Effect.void
+				: sql
+						.withTransaction(
+							Effect.gen(function* () {
+								for (const event of records) {
+									if (event.type === "topic.moved") return yield* new EventError({ code: "topic_move_unprepared" });
+									if (event.type === "topic.meta" || event.type === "topic.deleted" || event.type === "pages.public")
+										return yield* new EventError({ code: "public_path_invalid" });
+								}
+								const current = yield* writeState;
+								const endNext = current.next + records.length;
+								if (!Number.isSafeInteger(endNext)) return yield* new EventError({ code: "sequence_exhausted" });
+								const rows = records.map((event, index) => ({
+									seq: current.next + index,
+									transaction_id: null,
+									event: encode({ ...event, seq: current.next + index }),
+									topic: event.topic,
+								}));
+								yield* sql`INSERT INTO events ${sql.insert(rows)}`;
+								yield* sql`UPDATE seq SET next=${endNext},published_through=${current.pending_id === null ? endNext - 1 : current.published_through} WHERE singleton=1`;
+							}),
+						)
+						.pipe(Effect.ensuring(notify)),
 		diagnostics: (
 			input: { readonly since?: number; readonly limit: number; readonly requestActor?: string },
 			includeFailure = false,

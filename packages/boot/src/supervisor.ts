@@ -180,13 +180,21 @@ export const supervise = Effect.fn("supervise")(function* (
 			const board = (yield* fs.exists(`${generation.snapshot_dir}.board`))
 				? `${generation.snapshot_dir}.board`
 				: path.join(generation.snapshot_dir ?? "", "board");
+			const runtimeEntry = `${generation.snapshot_dir}.runtime/server.js`;
+			const launchEntry =
+				generation.entry_file === "server.ts" &&
+				(yield* fs.exists(runtimeEntry)) &&
+				(yield* fs.realPath(runtimeEntry)) === runtimeEntry &&
+				(yield* fs.stat(runtimeEntry)).type === "File"
+					? runtimeEntry
+					: entry;
 			const descriptor = yield* render(store);
 			// Read from boot's own store at each launch; null until first setup names the human.
 			const human = yield* (yield* Owner).name;
 			const owner = yield* owners.reserve(generation.n);
 			const process = yield* launchChild(
 				{
-					entry,
+					entry: launchEntry,
 					cwd: generation.snapshot_dir ?? "",
 					attempt: owner.id,
 					receipt: owner.receipt,

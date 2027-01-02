@@ -21,22 +21,29 @@ const keeper = Effect.gen(function* () {
 				? "/data/cache/bun"
 				: path.join(path.dirname(path.dirname(config.workspace)), "bun")
 			: path.join(config.workspace, ".bun-cache");
+	const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+	const bundlerEntry = yield* path.fromFileUrl(new URL(`./runtime-bundler.${extension}`, import.meta.url));
 	const args =
 		config.operation === "install"
 			? ["install", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile", "--cache-dir", cache]
-			: [
-					path.join(config.workspace, "node_modules/vite/bin/vite.js"),
-					"build",
-					"--outDir",
-					config.output,
-					"--emptyOutDir",
-				];
+			: config.operation === "build"
+				? [
+						path.join(config.workspace, "node_modules/vite/bin/vite.js"),
+						"build",
+						"--outDir",
+						config.output,
+						"--emptyOutDir",
+					]
+				: [bundlerEntry, config.workspace, config.output];
 
 	let spawnAttempted = false;
 	let groupClosed = false;
 	if (isolated) {
-		if (config.output !== "" && config.output !== `${config.workspace}/board`)
-			return yield* Effect.die("Invalid build output");
+		const validOutput =
+			(config.operation === "install" && config.output === "") ||
+			(config.operation === "build" && config.output === `${config.workspace}/board`) ||
+			(config.operation === "runtime" && config.output === `${config.workspace}/runtime`);
+		if (!validOutput) return yield* Effect.die("Invalid build output");
 		yield* Effect.addFinalizer(() =>
 			!spawnAttempted || groupClosed ? prepareWorkspace(config.workspace, 1000).pipe(Effect.orDie) : Effect.void,
 		);
@@ -55,7 +62,7 @@ const keeper = Effect.gen(function* () {
 			isolated ? "/usr/bin/setpriv" : process.execPath,
 			isolated ? [...buildIdentity, process.execPath, ...args] : args,
 			{
-				cwd: config.operation === "install" ? config.workspace : path.join(config.workspace, "ui"),
+				cwd: config.operation === "build" ? path.join(config.workspace, "ui") : config.workspace,
 				env: {
 					PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
 					HOME: config.workspace,

@@ -57,18 +57,53 @@ const hopHeaders: readonly string[] = Object.freeze([
 	"transfer-encoding",
 	"upgrade",
 ]);
+const emptyTokens: ReadonlySet<string> = new Set();
 const connectionTokens = (header: string | undefined): ReadonlySet<string> =>
-	new Set(
-		(header ?? "")
-			.toLowerCase()
-			.split(",")
-			.map((name) => name.trim()),
-	);
-const varyOnServiceWorker = (headers: Record<string, string>) => {
+	header === undefined || header === ""
+		? emptyTokens
+		: new Set(
+				header
+					.toLowerCase()
+					.split(",")
+					.map((name) => name.trim()),
+			);
+const appendVary = (headers: Record<string, string>, token: string) => {
 	const current = headers.vary;
-	if (current !== undefined && current.split(",").some((item) => item.trim().toLowerCase() === "service-worker"))
-		return headers;
-	return { ...headers, vary: current === undefined ? "Service-Worker" : `${current}, Service-Worker` };
+	if (current !== undefined) {
+		const parts = current.split(",").map((item) => item.trim().toLowerCase());
+		if (parts.includes("*") || parts.includes(token.toLowerCase())) return headers;
+	}
+	return { ...headers, vary: current === undefined ? token : `${current}, ${token}` };
+};
+const varyOnServiceWorker = (headers: Record<string, string>) => appendVary(headers, "Service-Worker");
+const hasNoTransform = (cacheControl: string | undefined): boolean =>
+	cacheControl !== undefined &&
+	cacheControl
+		.toLowerCase()
+		.split(",")
+		.some((directive) => directive.trim() === "no-transform");
+const acceptsGzip = (header: string | undefined): boolean => {
+	if (header === undefined || !header.toLowerCase().includes("gzip")) return false;
+	for (const part of header.toLowerCase().split(",")) {
+		const [encoding, ...params] = part.split(";").map((item) => item.trim());
+		if (encoding !== "gzip") continue;
+		const qParam = params.find((param) => param.startsWith("q="));
+		if (qParam === undefined) return true;
+		const q = Number(qParam.slice(2));
+		return Number.isFinite(q) && q > 0;
+	}
+	return false;
+};
+const compressibleContentType = (contentType: string | undefined): boolean => {
+	if (contentType === undefined) return false;
+	const mime = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+	return (
+		mime === "application/json" ||
+		mime === "application/javascript" ||
+		mime === "application/openapi+json" ||
+		mime === "image/svg+xml" ||
+		mime.startsWith("text/")
+	);
 };
 
 /** Strips every credential and caller-supplied identity, then adds only what boot verified. */
@@ -159,7 +194,6 @@ const relayResponse = (
 		)
 			return yield* authFailure(Effect.fail(new AuthError({ code: "session_invalid" })));
 		const connection = connectionTokens(response.headers.connection);
-		const converted = HttpServerResponse.fromClientResponse(response);
 		const responseHeaders = varyOnServiceWorker(
 			Object.fromEntries(
 				Object.entries(response.headers).filter(
@@ -175,13 +209,72 @@ const relayResponse = (
 				),
 			),
 		);
-		if (converted.body._tag !== "Stream")
-			return HttpServerResponse.empty({ status: response.status, headers: responseHeaders });
-		let body = converted.body.stream;
+		const isEventStream =
+			url.pathname === "/api/events" || responseHeaders["content-type"]?.split(";")[0]?.trim() === "text/event-stream";
+		const cookies = connection.has("set-cookie")
+			? Cookies.empty
+			: Cookies.fromIterable(
+					Object.values(response.cookies.cookies).filter(
+						(cookie) =>
+							cookie.name !== sessionCookie &&
+							cookie.name !== oidcCookie &&
+							// Narrowed only while the live app serves anonymous traffic.
+							(!destination.applicationManagedIngress || cookie.name.startsWith(applicationCookiePrefix)),
+					),
+				);
+		const declaredLength = responseHeaders["content-length"];
+		const boundedLength =
+			declaredLength !== undefined && /^\d+$/.test(declaredLength) ? Number(declaredLength) : Number.NaN;
+		// Buffer bounded non-streaming responses directly to avoid ReadableStream + Effect Stream overhead per JSON call.
 		if (
-			identity &&
-			(url.pathname === "/api/events" || responseHeaders["content-type"]?.split(";")[0]?.trim() === "text/event-stream")
+			!isEventStream &&
+			responseHeaders["content-encoding"] === undefined &&
+			responseHeaders["content-range"] === undefined &&
+			Number.isFinite(boundedLength) &&
+			boundedLength <= 1_048_576
 		) {
+			let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(yield* response.arrayBuffer);
+			let headers = responseHeaders;
+			const candidateLength = request.method === "HEAD" ? boundedLength : bytes.byteLength;
+			const negotiable =
+				candidateLength >= 1024 &&
+				compressibleContentType(headers["content-type"]) &&
+				!hasNoTransform(headers["cache-control"]) &&
+				headers.digest === undefined &&
+				headers["content-digest"] === undefined;
+			if (negotiable) {
+				headers = appendVary(headers, "Accept-Encoding");
+				if (request.method !== "HEAD" && acceptsGzip(request.headers["accept-encoding"])) {
+					const compressed = Bun.gzipSync(bytes, { level: 4 });
+					if (compressed.byteLength < bytes.byteLength) {
+						bytes = new Uint8Array(compressed);
+						const nextHeaders: Record<string, string> = {
+							...headers,
+							"content-encoding": "gzip",
+							"content-length": String(bytes.byteLength),
+						};
+						if (nextHeaders.etag !== undefined && !nextHeaders.etag.startsWith("W/")) {
+							nextHeaders.etag = `W/${nextHeaders.etag}`;
+						}
+						headers = nextHeaders;
+					}
+				}
+			}
+			const forwarded = HttpServerResponse.empty({ status: response.status, cookies }).pipe(
+				HttpServerResponse.setBody(
+					bytes.byteLength === 0 ? HttpBody.empty : HttpBody.uint8Array(bytes, headers["content-type"] ?? ""),
+				),
+				HttpServerResponse.setHeaders(headers),
+			);
+			return headers["content-type"] === undefined
+				? HttpServerResponse.removeHeader(forwarded, "content-type")
+				: forwarded;
+		}
+		const converted = HttpServerResponse.fromClientResponse(response);
+		if (converted.body._tag !== "Stream")
+			return HttpServerResponse.empty({ status: response.status, cookies, headers: responseHeaders });
+		let body = converted.body.stream;
+		if (identity && isEventStream) {
 			// Authentication remains at the credential boundary even when the app owns the stream.
 			body = body.pipe(
 				Stream.takeWhileEffect(() =>
@@ -198,20 +291,7 @@ const relayResponse = (
 				),
 			);
 		}
-		const forwarded = HttpServerResponse.empty({
-			status: response.status,
-			cookies: connection.has("set-cookie")
-				? Cookies.empty
-				: Cookies.fromIterable(
-						Object.values(response.cookies.cookies).filter(
-							(cookie) =>
-								cookie.name !== sessionCookie &&
-								cookie.name !== oidcCookie &&
-								// Narrowed only while the live app serves anonymous traffic.
-								(!destination.applicationManagedIngress || cookie.name.startsWith(applicationCookiePrefix)),
-						),
-					),
-		}).pipe(
+		const forwarded = HttpServerResponse.empty({ status: response.status, cookies }).pipe(
 			HttpServerResponse.setBody(HttpBody.stream(body, responseHeaders["content-type"] ?? "")),
 			HttpServerResponse.setHeaders(responseHeaders),
 		);

@@ -1,6 +1,6 @@
-import { isDescendant } from "@comms/storage/dialect";
+import { isDescendant, jsonInt, jsonText, on } from "@comms/storage/dialect";
 import { Context, Effect, Layer, Schema } from "effect";
-import { SqlClient } from "effect/unstable/sql";
+import { SqlClient, type Statement } from "effect/unstable/sql";
 import { KernelError } from "../../kernel/boot-channel.ts";
 
 import { Messages } from "./messages.ts";
@@ -8,7 +8,6 @@ import { StoredMessage } from "./stored-message.ts";
 import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { Identity } from "../../kernel/identity.ts";
 import { publishedTopics } from "./published-topics.ts";
-import { publishedActivity, publishedMessages } from "./published-messages.ts";
 import { Pages } from "./pages.ts";
 
 const PublishedTopic = Schema.Struct({
@@ -18,117 +17,179 @@ const PublishedTopic = Schema.Struct({
 	archived_at: Schema.NullOr(Schema.Int),
 	deleted_at: Schema.NullOr(Schema.Int),
 });
-const TopicActivity = Schema.Struct({ topic: Schema.String, last_seq: Schema.Int, unread: Schema.Int });
+const PublishedTopics = Schema.decodeUnknownEffect(Schema.Array(PublishedTopic));
+const TopicActivity = Schema.decodeUnknownEffect(
+	Schema.Array(Schema.Struct({ topic: Schema.String, last_seq: Schema.Int, unread: Schema.Int })),
+);
+const RecentMessages = Schema.decodeUnknownEffect(Schema.Array(StoredMessage));
 /** The path itself and every ancestor, exactly the paths `isDescendant` or equality would match. */
 const lineage = (path: string) => [path, ...Array.from(path.matchAll(/\//g), (match) => path.slice(0, match.index))];
 const covered = (path: string, roots: ReadonlySet<string>) => lineage(path).some((ancestor) => roots.has(ancestor));
+const subtreeMatch = (sql: SqlClient.SqlClient, column: Statement.Fragment, prefix: string) =>
+	on(sql, {
+		sqlite: () => sql`(${column}=${prefix} OR (${column}>=${`${prefix}/`} AND ${column}<${`${prefix}0`}))`,
+		pg: () => sql`(${column}=${prefix} OR ${isDescendant(sql, column, prefix)})`,
+		mysql: () => sql`(${column}=${prefix} OR ${isDescendant(sql, column, prefix)})`,
+	});
 export const makeTopics = (sql: SqlClient.SqlClient, read: Messages["Service"]["read"], pages: Pages["Service"]) => {
 	const detail = (identity: Identity, path: string, depth = 1, archived = false) =>
 		read((ceiling) =>
 			Effect.gen(function* () {
 				if (path !== "" && !validTopic(path))
 					return yield* new KernelError({ code: "input_invalid", detail: topicPathDetail("path") });
-				const page = yield* pages.topic(path, depth);
-				return yield* sql.withTransaction(
-					Effect.gen(function* () {
-						yield* sql`SELECT epoch FROM kernel_writer`;
-
-						const topics =
-							yield* sql`WITH visible_topics AS (${publishedTopics(sql, ceiling)}) SELECT path,name,meta,archived_at,deleted_at FROM visible_topics`.pipe(
-								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(PublishedTopic))),
-							);
-						const deletedTopics = topics.filter((row) => row.deleted_at !== null);
-						const archivedTopics = topics.filter((row) => row.archived_at !== null);
-						const deleted = new Set(deletedTopics.map((row) => row.path));
-						const archivedPaths = new Set(archivedTopics.map((row) => row.path));
-						if (covered(path, deleted)) return yield* new KernelError({ code: "topic_not_found" });
-						// One pass over the subtree's messages, grouped by topic, joined to each topic's effective read
-						// mark. Ancestors take their totals from these groups below, instead of a correlated scan per topic.
-						// The mark list reads topics from the index, so the message scan is not materialized twice.
-						// Root and subtree reads are separate statements: a parameterized `path=''` test leaves a cached
-						// generic plan guessing at the row count, which on PostgreSQL chose a spilling sort.
-						const scope = (column: string) =>
-							path === "" ? sql`1=1` : sql`(${sql(column)}=${path} OR ${isDescendant(sql, sql(column), path)})`;
-						const activity =
-							yield* sql`SELECT a.topic,MAX(a.seq) AS last_seq,COUNT(CASE WHEN a.deleted_at IS NULL AND a.seq>k.mark THEN 1 END) AS unread FROM (${publishedActivity(sql, ceiling)}) a
-   JOIN (SELECT t.topic,COALESCE(MAX(r.seq),0) AS mark FROM (SELECT DISTINCT topic FROM messages WHERE seq<=${ceiling} AND ${scope("topic")}) t
-    LEFT JOIN ${sql("reads")} r ON r.instance=${identity.instance} AND (r.topic='' OR r.topic=t.topic OR ${isDescendant(sql, sql("t.topic"), sql("r.topic"))}) GROUP BY t.topic) k ON k.topic=a.topic
-   WHERE ${scope("a.topic")} GROUP BY a.topic`.pipe(
-								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(TopicActivity))),
-							);
-						const lastSeq = new Map<string, number>();
-						const unread = new Map<string, number>();
-						for (const group of activity) {
-							// Messages under a deleted topic are not published; under an archived one they are never unread.
-							if (covered(group.topic, deleted)) continue;
-							const counted = !covered(group.topic, archivedPaths);
-							for (const ancestor of lineage(group.topic)) {
-								lastSeq.set(ancestor, Math.max(lastSeq.get(ancestor) ?? 0, group.last_seq));
-								if (counted) unread.set(ancestor, (unread.get(ancestor) ?? 0) + group.unread);
-							}
-						}
-						const rows = topics
-							.filter(
-								(row) =>
-									!covered(row.path, deleted) &&
-									(path === "" || row.path === path || row.path.startsWith(`${path}/`)) &&
-									(archived || row.path === path || !covered(row.path, archivedPaths)),
-							)
-							.map((row) => ({
-								path: row.path,
-								name: row.name,
-								meta: row.meta,
-								archived_at: row.archived_at,
-								last_seq: lastSeq.get(row.path) ?? 0,
-								unread: unread.get(row.path) ?? 0,
-							}));
-						const visible = [...rows];
-						for (const directory of page.directories) {
-							if (
-								visible.some((row) => row.path === directory) ||
-								deletedTopics.some((row) => directory === row.path || directory.startsWith(`${row.path}/`)) ||
-								(!archived &&
-									archivedTopics.some((row) => directory === row.path || directory.startsWith(`${row.path}/`)))
-							)
-								continue;
-							visible.push({
-								path: directory,
-								name: directory.split("/").at(-1) ?? directory,
-								meta: {},
-								last_seq: 0,
-								unread: 0,
-								archived_at: null,
-							});
-						}
-						visible.sort((a, b) => b.last_seq - a.last_seq || a.path.localeCompare(b.path));
-						const own = visible.find((row) => row.path === path);
-						if (path !== "" && !own && !page.exists) return yield* new KernelError({ code: "topic_not_found" });
-						const segments = path === "" ? 0 : path.split("/").length;
-						const subtopics = visible.filter(
-							(row) => row.path !== path && row.path.split("/").length <= segments + depth,
+				const topics =
+					yield* sql`WITH visible_topics AS (${publishedTopics(sql, ceiling)}) SELECT path,name,meta,archived_at,deleted_at FROM visible_topics`.pipe(
+						Effect.flatMap(PublishedTopics),
+					);
+				const deletedTopics = topics.filter((row) => row.deleted_at !== null);
+				const archivedTopics = topics.filter((row) => row.archived_at !== null);
+				const deleted = new Set(deletedTopics.map((row) => row.path));
+				const archivedPaths = new Set(archivedTopics.map((row) => row.path));
+				if (covered(path, deleted)) return yield* new KernelError({ code: "topic_not_found" });
+				const page = yield* pages.topic(path, depth, [...deleted]);
+				// Compute each topic's max seq via loose index skip-scan (SQLite) or covering index GROUP BY (PG/MySQL),
+				// then count unread rows only for topics where last_seq > mark via messages_topic_seq range scans.
+				// Root and subtree reads are separate statements: a parameterized `path=''` test leaves a cached
+				// generic plan guessing at the row count, which on PostgreSQL chose a spilling sort.
+				const scope = (column: string) => (path === "" ? sql`1=1` : subtreeMatch(sql, sql`${sql(column)}`, path));
+				const topicMax = on(sql, {
+					sqlite: () =>
+						path === ""
+							? sql`WITH RECURSIVE topic_scan(topic) AS (
+								SELECT MIN(topic) FROM messages
+								UNION ALL
+								SELECT (SELECT MIN(topic) FROM messages WHERE topic>topic_scan.topic) FROM topic_scan WHERE topic_scan.topic IS NOT NULL
+							),
+							topic_max AS (
+								SELECT topic, (SELECT MAX(seq) FROM messages WHERE topic=topic_scan.topic AND seq<=${ceiling}) AS last_seq
+								FROM topic_scan WHERE topic IS NOT NULL
+							)`
+							: sql`WITH RECURSIVE sub_scan(topic) AS (
+								SELECT MIN(topic) FROM messages WHERE topic>=${`${path}/`} AND topic<${`${path}0`}
+								UNION ALL
+								SELECT (SELECT MIN(topic) FROM messages WHERE topic>sub_scan.topic AND topic<${`${path}0`})
+								FROM sub_scan WHERE sub_scan.topic IS NOT NULL
+							),
+							topic_scan(topic) AS (
+								SELECT ${path} WHERE EXISTS(SELECT 1 FROM messages WHERE topic=${path})
+								UNION ALL
+								SELECT topic FROM sub_scan WHERE topic IS NOT NULL
+							),
+							topic_max AS (
+								SELECT topic, (SELECT MAX(seq) FROM messages WHERE topic=topic_scan.topic AND seq<=${ceiling}) AS last_seq
+								FROM topic_scan
+							)`,
+					pg: () =>
+						sql`WITH topic_max AS (
+							SELECT topic, MAX(seq) AS last_seq FROM messages WHERE seq<=${ceiling} AND ${scope("topic")} GROUP BY topic
+						)`,
+					mysql: () =>
+						sql`WITH topic_max AS (
+							SELECT topic, MAX(seq) AS last_seq FROM messages WHERE seq<=${ceiling} AND ${scope("topic")} GROUP BY topic
+						)`,
+				});
+				const activity = yield* sql`${topicMax},
+   marks AS (
+    SELECT t.topic, t.last_seq, COALESCE(MAX(r.seq), 0) AS mark
+    FROM topic_max t
+    LEFT JOIN ${sql("reads")} r ON r.instance=${identity.instance} AND (r.topic='' OR r.topic=t.topic OR ${isDescendant(sql, sql("t.topic"), sql("r.topic"))})
+    WHERE t.last_seq IS NOT NULL
+    GROUP BY t.topic, t.last_seq
+   )
+   SELECT m.topic, m.last_seq,
+    CASE WHEN m.last_seq<=m.mark THEN 0
+     ELSE (SELECT COUNT(*) FROM messages msg
+      WHERE msg.topic=m.topic AND msg.seq>m.mark AND msg.seq<=${ceiling}
+       AND (CASE WHEN msg.updated_seq>${ceiling} THEN ${jsonInt(sql, sql("msg.previous"), "deleted_at")} ELSE msg.deleted_at END) IS NULL)
+    END AS unread
+   FROM marks m`.pipe(Effect.flatMap(TopicActivity));
+				const lastSeq = new Map<string, number>();
+				const unread = new Map<string, number>();
+				for (const group of activity) {
+					// Messages under a deleted topic are not published; under an archived one they are never unread.
+					if (covered(group.topic, deleted)) continue;
+					const counted = !covered(group.topic, archivedPaths);
+					for (const ancestor of lineage(group.topic)) {
+						lastSeq.set(ancestor, Math.max(lastSeq.get(ancestor) ?? 0, group.last_seq));
+						if (counted) unread.set(ancestor, (unread.get(ancestor) ?? 0) + group.unread);
+					}
+				}
+				const rows = topics
+					.filter(
+						(row) =>
+							!covered(row.path, deleted) &&
+							(path === "" || row.path === path || row.path.startsWith(`${path}/`)) &&
+							(archived || row.path === path || !covered(row.path, archivedPaths)),
+					)
+					.map((row) => ({
+						path: row.path,
+						name: row.name,
+						meta: row.meta,
+						archived_at: row.archived_at,
+						last_seq: lastSeq.get(row.path) ?? 0,
+						unread: unread.get(row.path) ?? 0,
+					}));
+				const visible = [...rows];
+				const visiblePaths = new Set(visible.map((row) => row.path));
+				for (const directory of page.directories) {
+					if (
+						visiblePaths.has(directory) ||
+						covered(directory, deleted) ||
+						(!archived && covered(directory, archivedPaths))
+					)
+						continue;
+					visiblePaths.add(directory);
+					visible.push({
+						path: directory,
+						name: directory.split("/").at(-1) ?? directory,
+						meta: {},
+						last_seq: 0,
+						unread: 0,
+						archived_at: null,
+					});
+				}
+				visible.sort((a, b) => b.last_seq - a.last_seq || a.path.localeCompare(b.path));
+				const own = visible.find((row) => row.path === path);
+				if (path !== "" && !own && !page.exists) return yield* new KernelError({ code: "topic_not_found" });
+				const segments = path === "" ? 0 : path.split("/").length;
+				const subtopics = visible.filter((row) => row.path !== path && row.path.split("/").length <= segments + depth);
+				const visibleDeleted = sql`CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "deleted_at")} ELSE deleted_at END`;
+				const recentFilters: Array<Statement.Fragment> = [sql`seq<=${ceiling}`, sql`${visibleDeleted} IS NULL`];
+				if (path !== "") {
+					recentFilters.push(sql`topic=${path}`);
+				} else {
+					const excludedRoots = [...new Set([...deleted, ...archivedPaths])];
+					if (excludedRoots.length > 0 && excludedRoots.length <= 64) {
+						recentFilters.push(sql`NOT (${sql.or(excludedRoots.map((root) => subtreeMatch(sql, sql`topic`, root)))})`);
+					} else if (excludedRoots.length > 64) {
+						recentFilters.push(
+							sql`NOT EXISTS(SELECT 1 FROM (${publishedTopics(sql, ceiling)}) t WHERE (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL) AND (messages.topic=t.path OR ${isDescendant(sql, sql("messages.topic"), sql("t.path"))}))`,
 						);
-						const recent =
-							yield* sql`WITH visible_topics AS (${publishedTopics(sql, ceiling)}), visible_messages AS (${publishedMessages(sql, ceiling)}) SELECT * FROM visible_messages WHERE deleted_at IS NULL AND seq<=${ceiling} AND ${path === "" ? sql`NOT EXISTS(SELECT 1 FROM visible_topics a WHERE a.archived_at IS NOT NULL AND (visible_messages.topic=a.path OR ${isDescendant(sql, sql("visible_messages.topic"), sql("a.path"))}))` : sql`topic=${path}`} ORDER BY seq DESC LIMIT 100`.pipe(
-								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(StoredMessage))),
-							);
-						return {
-							path,
-							meta: own?.meta ?? {},
-							archived_at: own?.archived_at ?? null,
-							archived_root:
-								archivedTopics
-									.filter((row) => path === row.path || path.startsWith(`${row.path}/`))
-									.sort((left, right) => left.path.length - right.path.length)[0]?.path ?? null,
-							subtopics,
-							messages: [...recent].reverse(),
-							fence: ceiling,
-							unread:
-								own?.unread ?? rows.filter((row) => !row.path.includes("/")).reduce((sum, row) => sum + row.unread, 0),
-							index: page.index,
-							pages: page.pages,
-						};
-					}),
-				);
+					}
+				}
+				const recent = yield* sql`SELECT id,seq,topic,agent,instance,created_at,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "body")} ELSE body END AS body,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "tags")} ELSE ${on(sql, { sqlite: () => sql`tags`, pg: () => sql`tags::text`, mysql: () => sql`CAST(tags AS CHAR)` })} END AS tags,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonText(sql, sql("previous"), "meta")} ELSE ${on(sql, { sqlite: () => sql`meta`, pg: () => sql`meta::text`, mysql: () => sql`CAST(meta AS CHAR)` })} END AS meta,
+   CASE WHEN updated_seq>${ceiling} THEN ${jsonInt(sql, sql("previous"), "edited_at")} ELSE edited_at END AS edited_at,
+   ${visibleDeleted} AS deleted_at
+   FROM messages WHERE ${sql.and(recentFilters)} ORDER BY seq DESC LIMIT 100`.pipe(Effect.flatMap(RecentMessages));
+				return {
+					path,
+					meta: own?.meta ?? {},
+					archived_at: own?.archived_at ?? null,
+					archived_root:
+						archivedTopics
+							.filter((row) => path === row.path || path.startsWith(`${row.path}/`))
+							.sort((left, right) => left.path.length - right.path.length)[0]?.path ?? null,
+					subtopics,
+					messages: [...recent].reverse(),
+					fence: ceiling,
+					unread:
+						own?.unread ?? rows.filter((row) => !row.path.includes("/")).reduce((sum, row) => sum + row.unread, 0),
+					index: page.index,
+					pages: page.pages,
+				};
 			}),
 		);
 	return { detail };

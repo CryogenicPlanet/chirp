@@ -32,6 +32,7 @@ export const makeMutate = <RelayError>(
 	boot: BootChannel["Service"],
 	relay: Effect.Effect<void, RelayError>,
 	mutex: Semaphore.Semaphore,
+	onOutbox: Effect.Effect<void> = Effect.void,
 ) => {
 	// A rolled-back reservation whose release boot never acknowledged. Boot refuses every other writer while it
 	// holds one, so the next mutation must release it; otherwise only a restart would.
@@ -127,7 +128,9 @@ export const makeMutate = <RelayError>(
 						}
 						return yield* Effect.failCause(result.cause);
 					}
-					if (!probe) yield* relay;
+					if (!probe && count > 0) {
+						yield* relay.pipe(Effect.ensuring(onOutbox));
+					}
 					return result.value;
 				}).pipe(Effect.uninterruptible, Effect.provideService(WriterPermit, true)),
 			);

@@ -1,6 +1,6 @@
 import { BunChildProcessSpawner } from "@effect/platform-bun";
 import { isDescendant, nullable } from "@comms/storage/dialect";
-import { Effect, Option, Path, Schema, Semaphore, Stream } from "effect";
+import { Effect, FileSystem, Option, Path, Schema, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import type { ExtensionCapabilities } from "../../kernel/extension-capabilities.ts";
@@ -114,8 +114,14 @@ export const makeGrep = Effect.gen(function* () {
 	const slots = yield* Semaphore.make(2);
 	// Extensions are not handed a spawner, but they get FileSystem and Path, which Bun's spawner layer needs.
 	const spawner = yield* Effect.provide(ChildProcessSpawner.ChildProcessSpawner, BunChildProcessSpawner.layer);
+	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
-	const entry = yield* path.fromFileUrl(new URL("./grep-worker.ts", import.meta.url));
+	const entry = yield* Effect.gen(function* () {
+		if (import.meta.url.endsWith(".ts")) return yield* path.fromFileUrl(new URL("./grep-worker.ts", import.meta.url));
+		const fromMain = process.argv[1] ? path.join(path.dirname(process.argv[1]), "ext/core/grep-worker.js") : undefined;
+		if (fromMain && (yield* fs.exists(fromMain))) return fromMain;
+		return yield* path.fromFileUrl(new URL("./grep-worker.js", import.meta.url));
+	});
 	const scan = (job: typeof GrepJob.Type) =>
 		Effect.scoped(
 			Effect.gen(function* () {

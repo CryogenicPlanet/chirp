@@ -1,4 +1,3 @@
-import { on } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { makeSettings } from "./settings.ts";
 import { canonicalSettings } from "./settings-schema.ts";
@@ -58,7 +57,13 @@ const passkeyRow = Schema.Struct({
 	counter: Schema.Finite,
 	rp_id: Schema.NullOr(Schema.String),
 });
-const sessionRow = Schema.Struct({ id: Schema.String, expires_at: Schema.Finite });
+const sessionRow = Schema.Struct({
+	id: Schema.String,
+	expires_at: Schema.Finite,
+	last_seen_at: Schema.NullOr(Schema.Finite),
+});
+const sessionRows = Schema.decodeUnknownEffect(Schema.Array(sessionRow));
+const sessionLastSeenIntervalMs = 60_000;
 const same = (left: string, right: string) => {
 	const a = Buffer.from(left);
 	const b = Buffer.from(right);
@@ -119,6 +124,10 @@ const makeAuth = (config: AuthConfig) =>
 		// Every boot invalidates setup ceremonies created under an earlier stdout code.
 		yield* sql`DELETE FROM auth_challenges WHERE ceremony = 'setup'`;
 		yield* recordLegacyOwner(sql);
+		// Once first setup names the human, owner_name never changes. Cache it so session auth avoids a second query.
+		const cachedOwner = yield* Ref.make<string | null>(yield* readOwner(sql));
+		// Earliest known expiry across refresh_receipts and refresh_idempotency; 0 forces one check on startup.
+		const nextReceiptExpiry = yield* Ref.make<number | null>(0);
 		/** Whether stored passkeys can still sign in through an allowed origin. Read fresh each time, because passkeys
 		 * and runtime origins change while boot runs. A mismatch warns; it never refuses startup. */
 		const passkeyOriginState = Effect.gen(function* () {
@@ -347,7 +356,12 @@ const makeAuth = (config: AuthConfig) =>
 					.pipe(
 						// Only a committed setup uses up REOPEN_SETUP for this process; a failed one leaves it armed. The mutex
 						// keeps a concurrent setup waiting until this is set, so it then finds setup closed.
-						Effect.tap(() => Ref.set(reopenAvailable, false)),
+						Effect.tap(() =>
+							Ref.set(reopenAvailable, false).pipe(
+								Effect.andThen(readOwner(sql)),
+								Effect.flatMap((owner) => (owner === null ? Effect.void : Ref.set(cachedOwner, owner))),
+							),
+						),
 					),
 			);
 		/** This private operator capability is deliberately narrower than REOPEN_SETUP recovery. Its offer replaces any
@@ -514,31 +528,31 @@ const makeAuth = (config: AuthConfig) =>
 			(params: RevokeFamily, proof: AssertionProof) =>
 				verifyAssertion(proof.id, proof.response, "token.revoke", canonicalRevocation(params)),
 			mutex,
+			nextReceiptExpiry,
 		);
 		const enrollment = yield* makeEnrollment(
 			(params: EnrollmentDecision, proof: AssertionProof) =>
 				verifyAssertion(proof.id, proof.response, "enrollment.decide", canonicalDecision(params)),
 			mutex,
+			nextReceiptExpiry,
 		);
 
 		const authenticateSession = Effect.fn("Auth.authenticateSession")(function* (token: string) {
 			const digest = yield* hash(token);
 			const now = yield* Clock.currentTimeMillis;
-			const rows = yield* on(sql, {
-				sqlite: () =>
-					sql`UPDATE sessions SET last_seen_at = ${now} WHERE hash = ${digest} AND expires_at > ${now} RETURNING id, expires_at`,
-				pg: () =>
-					sql`UPDATE sessions SET last_seen_at = ${now} WHERE hash = ${digest} AND expires_at > ${now} RETURNING id, expires_at`,
-				mysql: () =>
-					sql.withTransaction(
-						Effect.gen(function* () {
-							yield* sql`UPDATE sessions SET last_seen_at = ${now} WHERE hash = ${digest} AND expires_at > ${now}`;
-							return yield* sql`SELECT id,expires_at FROM sessions WHERE hash=${digest} AND expires_at>${now} FOR UPDATE`;
-						}),
-					),
-			});
-			const session = (yield* Schema.decodeUnknownEffect(Schema.Array(sessionRow))(rows))[0];
+			const rows =
+				yield* sql`SELECT id, expires_at, last_seen_at FROM sessions WHERE hash = ${digest} AND expires_at > ${now}`.pipe(
+					Effect.flatMap(sessionRows),
+				);
+			const session = rows[0];
 			if (!session) return yield* refuse("session_invalid");
+			if (
+				session.last_seen_at === null ||
+				now - session.last_seen_at >= sessionLastSeenIntervalMs ||
+				session.last_seen_at > now
+			) {
+				yield* sql`UPDATE sessions SET last_seen_at = ${now} WHERE id = ${session.id} AND expires_at > ${now}`;
+			}
 			return { id: session.id, expiresAt: session.expires_at };
 		});
 		const logout = Effect.fn("Auth.logout")(function* (token: string) {
@@ -589,7 +603,13 @@ const makeAuth = (config: AuthConfig) =>
 			/** Whether first setup must name the owner. */
 			ownerRequired: Effect.map(readOwner(sql), (owner) => owner === null),
 			/** The human every session signs in as. */
-			owner: requireOwner(sql),
+			owner: Ref.get(cachedOwner).pipe(
+				Effect.flatMap((owner) =>
+					owner !== null
+						? Effect.succeed(owner)
+						: requireOwner(sql).pipe(Effect.tap((loaded) => Ref.set(cachedOwner, loaded))),
+				),
+			),
 			mintSetupCode,
 			passkeyOriginState,
 			authenticateSession,

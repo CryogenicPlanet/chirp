@@ -321,7 +321,7 @@ export const boot = Effect.fn("boot")(function* (options: ApplicationSource & { 
 				storeIdentity: (yield* AppRecovery).identityStatus,
 				phase,
 				restart: Deferred.succeed(restart, undefined).pipe(Effect.asVoid),
-				requests: yield* requestEvents(events),
+				requests: yield* requestEvents(events, events.writeBootBatch),
 				backups: yield* makeBackupInventory,
 				captures: yield* databaseBackup(supervisor),
 				restores: {

@@ -50,7 +50,7 @@ const errorCode = (response: HttpServerResponse.HttpServerResponse) =>
 
 /** Boot-scoped diagnostic writer. Request finalizers never acquire the SQL connection;
  * a blocked store can lose diagnostics, but cannot retain traffic admission. */
-export const requestEvents = (events: Events["Service"]) =>
+export const requestEvents = (events: Events["Service"], writeBootBatch?: Events["Service"]["writeBootBatch"]) =>
 	Effect.gen(function* () {
 		const pending = yield* Queue.dropping<RequestRecord>(256);
 		// A missing record is counted as `lost` on a later stored record of the same actor, so a reader who sees
@@ -67,28 +67,43 @@ export const requestEvents = (events: Events["Service"]) =>
 		const failed = yield* Ref.make(empty());
 		const withLost = (payload: RequestPayload, count: number): RequestPayload =>
 			count === 0 ? payload : { ...payload, lost: (payload.lost ?? 0) + count };
-		const write = (event: Stored<RequestPayload | LostPayload>) =>
+		const writeBatch = (batch: ReadonlyArray<Stored<RequestPayload | LostPayload>>) =>
 			Effect.gen(function* () {
-				const lost = (event.payload.lost ?? 0) + (yield* Ref.modify(failed, (counts) => take(counts, event.actor)));
-				const payload = lost === 0 ? event.payload : { ...event.payload, lost };
-				return yield* events.writeBoot({ ...event, payload }).pipe(
+				const prepared: Array<{
+					readonly event: Stored<RequestPayload | LostPayload>;
+					readonly lost: number;
+				}> = [];
+				for (const item of batch) {
+					const lost = (item.payload.lost ?? 0) + (yield* Ref.modify(failed, (counts) => take(counts, item.actor)));
+					const payload = lost === 0 ? item.payload : { ...item.payload, lost };
+					prepared.push({ event: { ...item, payload }, lost });
+				}
+				const commit =
+					prepared.length === 1 || writeBootBatch === undefined
+						? Effect.forEach(prepared, ({ event }) => events.writeBoot(event), { discard: true })
+						: writeBootBatch(prepared.map(({ event }) => event));
+				return yield* commit.pipe(
 					Effect.as(true),
 					// Do not retry an uncertain commit or include request/error contents in stderr.
 					Effect.catchCauseIf(
 						(cause) => !Cause.hasInterruptsOnly(cause),
 						() =>
-							Ref.update(failed, (counts) =>
-								add(counts, event.actor, lost + (payload.outcome === "lost" ? 0 : 1)),
-							).pipe(
+							Effect.gen(function* () {
+								let nonLost = false;
+								for (const { event, lost } of prepared) {
+									if (event.payload.outcome !== "lost") nonLost = true;
+									yield* Ref.update(failed, (counts) =>
+										add(counts, event.actor, lost + (event.payload.outcome === "lost" ? 0 : 1)),
+									);
+								}
 								// Retried lost records would log once per interval for as long as the store refuses them.
-								Effect.andThen(
-									payload.outcome === "lost" ? Effect.void : Effect.logError("http.request event write failed"),
-								),
-								Effect.as(false),
-							),
+								if (nonLost) yield* Effect.logError("http.request event write failed");
+								return false;
+							}),
 					),
 				);
 			});
+		const write = (event: Stored<RequestPayload | LostPayload>) => writeBatch([event]);
 		// A lost record can count requests from several generations, so it names none: generation 0, as for
 		// requests boot refuses before selecting one.
 		const lostRecord = (actor: string, lost: number) =>
@@ -113,7 +128,18 @@ export const requestEvents = (events: Events["Service"]) =>
 			const next = waiting
 				? yield* Queue.take(pending).pipe(Effect.timeoutOption(retry))
 				: Option.some(yield* Queue.take(pending));
-			const stored = Option.isSome(next) ? yield* write(next.value) : false;
+			let stored = false;
+			if (Option.isSome(next)) {
+				const batch: Array<RequestRecord> = [next.value];
+				if (writeBootBatch !== undefined) {
+					while (batch.length < 64) {
+						const more = yield* Queue.poll(pending);
+						if (Option.isNone(more)) break;
+						batch.push(more.value);
+					}
+				}
+				stored = yield* writeBatch(batch);
+			}
 			const drained = yield* handoff.withPermit(
 				Queue.size(pending).pipe(
 					Effect.flatMap((size) => (size === 0 ? Ref.getAndSet(dropped, empty()) : Effect.succeed(empty()))),

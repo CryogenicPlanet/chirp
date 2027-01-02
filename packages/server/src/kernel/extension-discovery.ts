@@ -14,6 +14,32 @@ export const discoverExtensions = Effect.fn("discoverExtensions")(function* (dir
 	const path = yield* Path.Path;
 	if (!(yield* fs.exists(directory))) return [];
 	const root = yield* fs.realPath(directory);
+	const bundledRuntime = !import.meta.url.endsWith(".ts");
+	const runtimeManifestPath = path.join(root, ".runtime-manifest.json");
+	const rawNameMap: Readonly<Record<string, string>> =
+		bundledRuntime &&
+		(yield* fs.exists(runtimeManifestPath)) &&
+		(yield* fs.readLink(runtimeManifestPath).pipe(Effect.result))._tag === "Failure" &&
+		(yield* fs.realPath(runtimeManifestPath)) === runtimeManifestPath &&
+		(yield* fs.stat(runtimeManifestPath)).type === "File"
+			? yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(
+					yield* fs.readFileString(runtimeManifestPath),
+				).pipe(Effect.catch(() => Effect.succeed<Readonly<Record<string, string>>>({})))
+			: {};
+	const nameMap: Record<string, string> = {};
+	const usedOriginalNames = new Set<string>();
+	for (const [compiled, original] of Object.entries(rawNameMap)) {
+		if (
+			!/^[^/\\]+\.js$/.test(compiled) ||
+			!/^[^/\\]+\.(ts|js)$/.test(original) ||
+			compiled === ".." ||
+			original === ".." ||
+			usedOriginalNames.has(original)
+		)
+			continue;
+		usedOriginalNames.add(original);
+		nameMap[compiled] = original;
+	}
 	const entries: {
 		readonly name: string;
 		readonly file: string;
@@ -27,15 +53,21 @@ export const discoverExtensions = Effect.fn("discoverExtensions")(function* (dir
 		if ((yield* fs.realPath(absolute)) !== absolute) continue;
 		const info = yield* fs.stat(absolute);
 		if (info.type === "File" && /\.(ts|js)$/.test(name)) {
-			entries.push({ name, file: absolute, core: /^core\.(ts|js)$/.test(name), manifest: null });
+			const original = nameMap[name] ?? name;
+			entries.push({ name: original, file: absolute, core: /^core\.(ts|js)$/.test(original), manifest: null });
 		} else if (info.type === "Directory") {
 			const manifest = path.join(absolute, "package.json");
 			if (
 				(yield* fs.exists(manifest)) &&
 				(yield* fs.realPath(manifest)) === manifest &&
 				(yield* fs.stat(manifest)).type === "File"
-			)
-				entries.push({ name, file: path.join(absolute, "index.ts"), core: false, manifest });
+			) {
+				const tsEntry = path.join(absolute, "index.ts");
+				const jsEntry = path.join(absolute, "index.js");
+				const entryFile =
+					bundledRuntime && !(yield* fs.exists(tsEntry)) && (yield* fs.exists(jsEntry)) ? jsEntry : tsEntry;
+				entries.push({ name, file: entryFile, core: false, manifest });
+			}
 		}
 	}
 	return entries

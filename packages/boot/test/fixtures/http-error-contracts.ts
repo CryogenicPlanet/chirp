@@ -168,6 +168,7 @@ const program = Effect.gen(function* () {
 			reserve: () => unused,
 			reserveStartup: () => unused,
 			writeBoot: () => unused,
+			writeBootBatch: () => unused,
 			query: () => failure,
 			diagnostics: () => failure,
 		};

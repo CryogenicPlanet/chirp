@@ -6,7 +6,9 @@ import { type BootChannel, KernelError } from "./boot-channel.ts";
 import { writerGate } from "./database.ts";
 import { poisonUncertainWriter } from "./lifecycle.ts";
 
-const Transactions = Schema.Array(Schema.Struct({ transaction_id: Schema.String }));
+const NextOutbox = Schema.Array(
+	Schema.Struct({ transaction_id: Schema.String, shipped_at: Schema.NullOr(Schema.Int) }),
+);
 const Range = Schema.Array(Schema.Struct({ from_seq: Schema.Int, to_seq: Schema.Int, count: Schema.Int }));
 const Rows = Schema.Array(
 	Schema.Struct({
@@ -21,6 +23,7 @@ export const makeOutboxRelay = (
 	sql: SqlClient,
 	boot: BootChannel["Service"],
 	onRemaining: Effect.Effect<void> = Effect.void,
+	expireIdempotency = true,
 ) => {
 	const batch = (id: string) =>
 		Effect.gen(function* () {
@@ -56,32 +59,41 @@ export const makeOutboxRelay = (
 			}),
 		);
 	return Effect.gen(function* () {
+		let shippedRemoved = 0;
 		while (true) {
-			const [row] = yield* sql`SELECT transaction_id FROM outbox WHERE shipped_at IS NULL ORDER BY seq LIMIT 1`.pipe(
-				Effect.flatMap(Schema.decodeUnknownEffect(Transactions)),
-			);
+			// Two indexed scalar subqueries on PRIMARY KEY(seq) avoid scanning/sorting an outbox backlog while costing 1 round trip.
+			const [row] = yield* sql`SELECT transaction_id,shipped_at FROM outbox WHERE seq = COALESCE(
+					(SELECT seq FROM outbox WHERE shipped_at IS NULL ORDER BY seq LIMIT 1),
+					(SELECT seq FROM outbox ORDER BY seq LIMIT 1)
+				)`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(NextOutbox)));
 			if (!row) break;
-			const item = yield* batch(row.transaction_id);
-			const acknowledged = yield* boot.append({
-				transaction: item.transaction,
-				from: item.from,
-				to: item.to,
-				events: item.events,
-			});
-			if (acknowledged.published_through < item.to) return yield* new KernelError({ code: "boot_unavailable" });
-			yield* remove(item.transaction);
+			if (row.shipped_at === null) {
+				const item = yield* batch(row.transaction_id);
+				const acknowledged = yield* boot.append({
+					transaction: item.transaction,
+					from: item.from,
+					to: item.to,
+					events: item.events,
+				});
+				if (acknowledged.published_through < item.to) return yield* new KernelError({ code: "boot_unavailable" });
+				yield* remove(item.transaction);
+			} else {
+				// Upgrade backlog already carries durable acknowledgement timestamps. Limit work per relay pass.
+				if (shippedRemoved >= 16) {
+					yield* onRemaining;
+					break;
+				}
+				const item = yield* batch(row.transaction_id);
+				if (!item.shipped) return yield* new KernelError({ code: "batch_missing" });
+				yield* remove(item.transaction);
+				shippedRemoved++;
+				if (shippedRemoved === 16) {
+					yield* onRemaining;
+					break;
+				}
+			}
 		}
-		// Upgrade backlog already carries durable acknowledgement timestamps. Limit work per relay pass.
-		for (let count = 0; count < 16; count++) {
-			const [row] = yield* sql`SELECT transaction_id FROM outbox ORDER BY seq LIMIT 1`.pipe(
-				Effect.flatMap(Schema.decodeUnknownEffect(Transactions)),
-			);
-			if (!row) break;
-			const item = yield* batch(row.transaction_id);
-			if (!item.shipped) return yield* new KernelError({ code: "batch_missing" });
-			yield* remove(item.transaction);
-			if (count === 15) yield* onRemaining;
-		}
+		if (!expireIdempotency) return;
 		const now = yield* Clock.currentTimeMillis;
 		// Idle relay passes need no writer lock when there is nothing to expire.
 		const expired = yield* sql`SELECT 1 FROM idempotency WHERE expires_at<=${now}

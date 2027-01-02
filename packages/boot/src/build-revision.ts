@@ -1,7 +1,10 @@
 import { Effect, FileSystem } from "effect";
 
 /** The image build writes the commit beside boot's bundle (packages/boot/dist/revision); a source checkout has none. */
-const revisionFile = decodeURIComponent(new URL("./revision", import.meta.url).pathname);
+const revisionFiles = [
+	decodeURIComponent(new URL("./revision", import.meta.url).pathname),
+	decodeURIComponent(new URL("../../boot/dist/revision", import.meta.url).pathname),
+] as const;
 
 /** A commit, or null for anything else, so a board never claims a version it cannot prove. */
 const parseRevision = (text: string) => {
@@ -20,4 +23,6 @@ export const readRevision = (path: string) =>
 		Effect.orElseSucceed(() => null),
 	);
 
-export const buildRevision = readRevision(revisionFile);
+export const buildRevision = readRevision(revisionFiles[0]).pipe(
+	Effect.flatMap((found) => (found !== null ? Effect.succeed(found) : readRevision(revisionFiles[1]))),
+);

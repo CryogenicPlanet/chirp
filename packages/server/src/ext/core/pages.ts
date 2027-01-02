@@ -59,31 +59,51 @@ const make = (directory: string) =>
 			);
 		// A listing applies visible's rule to every entry from one snapshot of pending moves and deleted
 		// topics, instead of one nested transaction per entry: a deep tree made thousands of round trips.
-		const visibility = readTransaction(
-			sql,
-			Effect.gen(function* () {
-				yield* sql`SELECT epoch FROM kernel_writer`;
-				const moves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`.pipe(
-					Effect.flatMap(
-						Schema.decodeUnknownEffect(
-							Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
-						),
-					),
-				);
-				const deleted =
-					yield* sql`WITH visible_topics AS (${publishedTopics(sql, yield* ceiling)}) SELECT path FROM visible_topics WHERE deleted_at IS NOT NULL`.pipe(
-						Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ path: Schema.String })))),
-					);
-				const within = (name: string, ancestor: string) => name === ancestor || name.startsWith(`${ancestor}/`);
-				const related = (name: string, other: string) => within(name, other) || within(other, name);
-				return (name: string): Effect.Effect<void, PageRejected> =>
-					moves.some((row) => related(name, row.from_path) || related(name, row.to_path))
-						? Effect.fail(new PageRejected({ code: "pages_move_pending" }))
-						: deleted.some((row) => within(name, row.path))
-							? Effect.fail(new PageRejected({ code: "page_not_found" }))
-							: Effect.void;
-			}),
-		).pipe(Effect.mapError(() => new PageRejected({ code: "pages_unavailable" })));
+		const visibility = (knownDeleted?: ReadonlyArray<string>) =>
+			(knownDeleted !== undefined
+				? Effect.gen(function* () {
+						const moves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`.pipe(
+							Effect.flatMap(
+								Schema.decodeUnknownEffect(
+									Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
+								),
+							),
+						);
+						const within = (name: string, ancestor: string) => name === ancestor || name.startsWith(`${ancestor}/`);
+						const related = (name: string, other: string) => within(name, other) || within(other, name);
+						return (name: string): Effect.Effect<void, PageRejected> =>
+							moves.some((row) => related(name, row.from_path) || related(name, row.to_path))
+								? Effect.fail(new PageRejected({ code: "pages_move_pending" }))
+								: knownDeleted.some((path) => within(name, path))
+									? Effect.fail(new PageRejected({ code: "page_not_found" }))
+									: Effect.void;
+					})
+				: readTransaction(
+						sql,
+						Effect.gen(function* () {
+							yield* sql`SELECT epoch FROM kernel_writer`;
+							const moves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`.pipe(
+								Effect.flatMap(
+									Schema.decodeUnknownEffect(
+										Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
+									),
+								),
+							);
+							const deleted =
+								yield* sql`WITH visible_topics AS (${publishedTopics(sql, yield* ceiling)}) SELECT path FROM visible_topics WHERE deleted_at IS NOT NULL`.pipe(
+									Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ path: Schema.String })))),
+								);
+							const within = (name: string, ancestor: string) => name === ancestor || name.startsWith(`${ancestor}/`);
+							const related = (name: string, other: string) => within(name, other) || within(other, name);
+							return (name: string): Effect.Effect<void, PageRejected> =>
+								moves.some((row) => related(name, row.from_path) || related(name, row.to_path))
+									? Effect.fail(new PageRejected({ code: "pages_move_pending" }))
+									: deleted.some((row) => within(name, row.path))
+										? Effect.fail(new PageRejected({ code: "page_not_found" }))
+										: Effect.void;
+						}),
+					)
+			).pipe(Effect.mapError(() => new PageRejected({ code: "pages_unavailable" })));
 
 		const locate = (check: (name: string) => Effect.Effect<void, PageRejected>) =>
 			Effect.fn("Pages.resolve")(
@@ -143,8 +163,8 @@ const make = (directory: string) =>
 		const resolve = (name: string) => located(name);
 		const entries = list(located);
 		const read = load(located);
-		const topic = Effect.fn("Pages.topic")(function* (name: string, depth = 1) {
-			const find = locate(yield* visibility);
+		const topic = Effect.fn("Pages.topic")(function* (name: string, depth = 1, knownDeleted?: ReadonlyArray<string>) {
+			const find = locate(yield* visibility(knownDeleted));
 			const listing = list(find);
 			const first = yield* listing(name).pipe(
 				Effect.catchTag("PageRejected", (error) =>

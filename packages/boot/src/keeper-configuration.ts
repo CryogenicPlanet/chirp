@@ -9,7 +9,7 @@ export const ChildConfiguration = Schema.Struct({
 });
 
 export const PreparationConfiguration = Schema.Struct({
-	operation: Schema.Literals(["install", "build"]),
+	operation: Schema.Literals(["install", "build", "runtime"]),
 	workspace: Schema.String,
 	output: Schema.String,
 });

@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { on } from "@comms/storage/dialect";
-import { Cause, Clock, Crypto, Effect, Option, Ref, Schema, Stream } from "effect";
+import { Cause, Clock, Crypto, Effect, Option, Queue, Ref, Schema, Stream } from "effect";
 import { FetchHttpClient, HttpClientRequest } from "effect/unstable/http";
 import { SqlClient } from "effect/unstable/sql";
 import type { Api, BackgroundContext, ManagedRequestContext } from "../../kernel/extension-api.ts";
@@ -255,6 +255,7 @@ export const installEvents = (api: Api, origin: string) =>
 		const sql = yield* SqlClient.SqlClient;
 		const crypto = yield* Crypto.Crypto;
 		const publicAddress = makeAddressPolicy();
+		const wakeDrain = yield* Queue.dropping<void>(1);
 		yield* api.migrate(
 			"event_subscriptions",
 			on(sql, {
@@ -682,6 +683,7 @@ export const installEvents = (api: Api, origin: string) =>
 				);
 				if ("limit" in outcome)
 					return failure(-32013, "ResourceExhausted", { limit: "subscriptions", max: outcome.limit });
+				yield* Queue.offer(wakeDrain, undefined);
 				return {
 					result: {
 						id,
@@ -932,7 +934,7 @@ export const installEvents = (api: Api, origin: string) =>
 						if (results.some((result) => result.backlog)) return;
 						const wake = Math.min(now + 60_000, ...results.map((result) => result.wake));
 						yield* Effect.raceFirst(
-							ctx.events.changed(fence),
+							Effect.raceFirst(ctx.events.changed(fence), Queue.take(wakeDrain)),
 							Effect.sleep(Math.max(0, wake - (yield* Clock.currentTimeMillis))),
 						);
 					}).pipe(Effect.exit);

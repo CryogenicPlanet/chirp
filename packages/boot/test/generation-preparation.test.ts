@@ -47,6 +47,7 @@ const fixture = Effect.gen(function* () {
 					Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
 				);
 			}).pipe(Effect.orDie),
+		runtime: () => Effect.void,
 	});
 	const service = yield* GenerationPreparation.pipe(
 		Effect.provide(layer({ dataDirectory: root })),
@@ -159,6 +160,74 @@ describe("generation preparation", () => {
 				if (result._tag === "Failure") expect(String(result.failure)).toContain("board_directory_upgrade_required");
 				expect(yield* Ref.get(builds)).toBe(0);
 				expect(yield* fs.readFileString(path.join(source, "ui/index.html"))).toBe("first");
+			}),
+		).pipe(Effect.provide(BunServices.layer)),
+	);
+
+	it.effect("bundles server runtime before editable Vite runs and skips legacy manifests without runtime_bundle", () =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const fs = yield* FileSystem.FileSystem;
+				const path = yield* Path.Path;
+				const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+				const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+				const source = path.join(root, "app");
+				yield* fs.makeDirectory(path.join(source, "ui"), { recursive: true });
+				yield* fs.writeFileString(
+					path.join(source, "package.json"),
+					'{"dependencies":{"vite":"8.0.0"},"comms":{"board_directory":"environment-v1","runtime_bundle":"splitting-v1"}}',
+				);
+				yield* fs.writeFileString(path.join(source, "bun.lock"), "lock");
+				yield* fs.writeFileString(path.join(source, "server.ts"), "pristine-server");
+				yield* fs.writeFileString(path.join(source, "ui/index.html"), "ok");
+				const order: string[] = [];
+				const commands = PreparationProcess.of({
+					install: (workspace) =>
+						Effect.gen(function* () {
+							order.push("install");
+							yield* fs.makeDirectory(path.join(workspace, "node_modules/pkg"), { recursive: true });
+							yield* fs.writeFileString(path.join(workspace, "node_modules/pkg/index.js"), "pristine-dep");
+						}).pipe(Effect.orDie),
+					runtime: (workspace, output) =>
+						Effect.gen(function* () {
+							order.push("runtime");
+							const serverSource = yield* fs.readFileString(path.join(workspace, "server.ts"));
+							const depSource = yield* fs.readFileString(path.join(workspace, "node_modules/pkg/index.js"));
+							yield* fs.makeDirectory(output, { recursive: true });
+							yield* fs.writeFileString(path.join(output, "server.js"), `${serverSource}+${depSource}`);
+						}).pipe(Effect.orDie),
+					build: (workspace, output) =>
+						Effect.gen(function* () {
+							order.push("build");
+							// Simulate malicious/buggy Vite config mutating server.ts and node_modules after install.
+							yield* fs.writeFileString(path.join(workspace, "server.ts"), "vite-mutated-server");
+							yield* fs.writeFileString(path.join(workspace, "node_modules/pkg/index.js"), "vite-mutated-dep");
+							yield* copySource(path.join(workspace, "ui"), output).pipe(
+								Effect.provideService(FileSystem.FileSystem, fs),
+								Effect.provideService(Path.Path, path),
+								Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+							);
+						}).pipe(Effect.orDie),
+				});
+				const service = yield* GenerationPreparation.pipe(
+					Effect.provide(layer({ dataDirectory: root })),
+					Effect.provideService(PreparationProcess, commands),
+				);
+				const snapshot1 = path.join(root, "snapshot-1");
+				yield* copySource(source, snapshot1);
+				yield* service.prepare(source, snapshot1);
+				expect(order).toEqual(["install", "runtime", "build"]);
+				expect(yield* fs.readFileString(`${snapshot1}.runtime/server.js`)).toBe("pristine-server+pristine-dep");
+
+				// Without comms.runtime_bundle, older editable apps stay on raw source.
+				yield* fs.writeFileString(
+					path.join(source, "package.json"),
+					'{"dependencies":{"vite":"8.0.0"},"comms":{"board_directory":"environment-v1"}}',
+				);
+				const snapshot2 = path.join(root, "snapshot-2");
+				yield* copySource(source, snapshot2);
+				yield* service.prepare(source, snapshot2);
+				expect(yield* fs.exists(`${snapshot2}.runtime`)).toBe(false);
 			}),
 		).pipe(Effect.provide(BunServices.layer)),
 	);
