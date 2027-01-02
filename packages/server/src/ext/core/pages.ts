@@ -62,13 +62,13 @@ const make = (directory: string) =>
 		const visibility = (knownDeleted?: ReadonlyArray<string>) =>
 			(knownDeleted !== undefined
 				? Effect.gen(function* () {
-						const moves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`.pipe(
-							Effect.flatMap(
-								Schema.decodeUnknownEffect(
-									Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
-								),
-							),
-						);
+						const rawMoves = yield* sql`SELECT from_path,to_path FROM topic_page_continuations WHERE completed=0`;
+						const moves =
+							rawMoves.length === 0
+								? []
+								: yield* Schema.decodeUnknownEffect(
+										Schema.Array(Schema.Struct({ from_path: Schema.String, to_path: Schema.String })),
+									)(rawMoves);
 						const within = (name: string, ancestor: string) => name === ancestor || name.startsWith(`${ancestor}/`);
 						const related = (name: string, other: string) => within(name, other) || within(other, name);
 						return (name: string): Effect.Effect<void, PageRejected> =>

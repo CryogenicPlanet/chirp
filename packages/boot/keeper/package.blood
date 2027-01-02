@@ -1,0 +1,10 @@
+Package {
+    name: "child_keeper"
+    entry: "main"
+    ffi: Ffi {
+        symbols: ["keeper_*"]
+        common: Link {
+            c_sources: ["posix_keeper.c"]
+        }
+    }
+}

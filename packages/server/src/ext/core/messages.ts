@@ -6,7 +6,7 @@ import { Message, MessageInput } from "@comms/protocol/messages";
 import type { ErrorDetail } from "@comms/protocol/errors";
 import { Publication } from "../../kernel/publication.ts";
 import type { Identity } from "../../kernel/identity.ts";
-import { StoredMessage } from "./stored-message.ts";
+import { decodeStoredMessages } from "./stored-message.ts";
 import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { PageMoveIO } from "./topic-page-continuation.ts";
 import { Context, Crypto, DateTime, Effect, Layer, Schema } from "effect";
@@ -24,7 +24,7 @@ import { moveTopic } from "./topic-move.ts";
 import { mentionsIn } from "./message-mentions.ts";
 import type { MessageQuery } from "../../kernel/extension-capabilities.ts";
 
-const messageRows = Schema.decodeUnknownEffect(Schema.Array(StoredMessage));
+const messageRows = decodeStoredMessages;
 const deletedPathRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ path: Schema.String })));
 const jsonObject = Schema.encodeSync(Schema.fromJsonString(Schema.JsonObject));
 /** Indexed range scan for descendants on SQLite BINARY collation ('/' is 0x2F, '0' is 0x30). */

@@ -1,6 +1,18 @@
 # Immutable launcher and fixed privileged keepers; editable children use separate UIDs.
 FROM oven/bun:1.4.0@sha256:5ff609364c049b54eb0ff560ec96319729a972078ef2c755d758f0c6ef89c2d6 AS build
 WORKDIR /opt/comms
+# Install clang + Blood toolchain in the build stage only to compile the native child-keeper binary (~216 KB, ~1.5 MB RSS).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "$(uname -m)" in \
+         x86_64) ARCH=linux-x86_64; SHA=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab ;; \
+         aarch64) ARCH=linux-arm64; SHA=db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387 ;; \
+         *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-${ARCH}.tar.gz" -o /tmp/blood.tar.gz \
+    && printf '%s  /tmp/blood.tar.gz\n' "$SHA" | sha256sum -c - \
+    && mkdir -p /opt/blood && tar -xzf /tmp/blood.tar.gz -C /opt/blood && rm /tmp/blood.tar.gz
+ENV PATH="/opt/blood:${PATH}" BLOOD_CPU=generic
 COPY package.json bun.lock ./
 COPY patches ./patches
 COPY packages/boot/package.json packages/boot/package.json

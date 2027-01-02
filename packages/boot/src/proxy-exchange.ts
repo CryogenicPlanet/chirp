@@ -38,7 +38,7 @@ import type { Destination } from "./traffic.ts";
 export interface Exchange {
 	readonly auth: Auth["Service"];
 	readonly request: HttpServerRequest.HttpServerRequest;
-	readonly url: URL;
+	readonly url: { readonly pathname: string; readonly search: string };
 	readonly destination: Destination;
 	readonly identity: VerifiedIdentity | null;
 	readonly managedIngress: boolean;
@@ -47,7 +47,7 @@ export interface Exchange {
 	readonly trace: string | undefined;
 }
 
-const hopHeaders: readonly string[] = Object.freeze([
+const hopHeaders: ReadonlySet<string> = new Set([
 	"connection",
 	"keep-alive",
 	"proxy-authenticate",
@@ -56,6 +56,17 @@ const hopHeaders: readonly string[] = Object.freeze([
 	"trailer",
 	"transfer-encoding",
 	"upgrade",
+]);
+const strippedRequestHeaders: ReadonlySet<string> = new Set([
+	"host",
+	"authorization",
+	"cookie",
+	"x-boot-secret",
+	"forwarded",
+	"content-length",
+	"traceparent",
+	"tracestate",
+	"baggage",
 ]);
 const emptyTokens: ReadonlySet<string> = new Set();
 const connectionTokens = (header: string | undefined): ReadonlySet<string> =>
@@ -118,58 +129,48 @@ const outgoingRequest = ({
 	trace,
 }: Exchange) => {
 	const connection = connectionTokens(request.headers.connection);
-	const headers = Object.fromEntries(
-		Object.entries(request.headers).filter(
-			([name]) =>
-				!hopHeaders.includes(name) &&
-				!connection.has(name) &&
-				!name.startsWith(headerPrefix) &&
-				!name.startsWith("x-forwarded-") &&
-				![
-					"host",
-					"authorization",
-					"cookie",
-					"x-boot-secret",
-					"forwarded",
-					"content-length",
-					"traceparent",
-					"tracestate",
-					"baggage",
-				].includes(name),
-		),
-	);
+	const headers: Record<string, string> = {};
+	const incomingHeaders = request.headers;
+	for (const name in incomingHeaders) {
+		const value = incomingHeaders[name];
+		if (
+			value === undefined ||
+			hopHeaders.has(name) ||
+			connection.has(name) ||
+			strippedRequestHeaders.has(name) ||
+			name.startsWith(headerPrefix) ||
+			name.startsWith("x-forwarded-")
+		)
+			continue;
+		headers[name] = value;
+	}
+	const initValue = incomingHeaders[initHeader];
+	if (initValue !== undefined && /^[a-f0-9]{64}$/.test(initValue)) headers[initHeader] = initValue;
+	const targetPath = url.pathname + url.search;
+	if (managedIngress) {
+		headers[ingressTargetHeader] = targetPath;
+		if (applicationBearer && !connection.has("authorization") && incomingHeaders.authorization !== undefined) {
+			headers.authorization = incomingHeaders.authorization;
+		}
+	}
+	if (destination.applicationManagedIngress && !connection.has("cookie")) {
+		const appCookies = applicationCookies(incomingHeaders.cookie);
+		if (appCookies) headers.cookie = appCookies;
+	}
+	headers["x-boot-secret"] = destination.secret;
+	headers[requestIdHeader] = requestId;
+	if (trace) headers[traceparentHeader] = trace;
+	if (identity) {
+		headers[agentHeader] = identity.agent;
+		headers[authKindHeader] = identity.kind;
+		headers[instanceHeader] = identity.id;
+		headers[scopesHeader] = identity.scopes.join(",");
+		headers[labelHeader] = identity.label;
+		headers[tokenExpiresHeader] = String(identity.expiresAt);
+	}
 	const outgoing = HttpClientRequest.make(request.method)(
-		`http://127.0.0.1:${destination.port}${managedIngress ? applicationIngressPath : url.pathname + url.search}`,
-		{
-			headers: {
-				...headers,
-				...(request.headers[initHeader] && /^[a-f0-9]{64}$/.test(request.headers[initHeader])
-					? { [initHeader]: request.headers[initHeader] }
-					: {}),
-				...(managedIngress ? { [ingressTargetHeader]: url.pathname + url.search } : {}),
-				...(managedIngress && applicationBearer && !connection.has("authorization")
-					? { authorization: request.headers.authorization }
-					: {}),
-				...(destination.applicationManagedIngress &&
-				!connection.has("cookie") &&
-				applicationCookies(request.headers.cookie)
-					? { cookie: applicationCookies(request.headers.cookie) }
-					: {}),
-				"x-boot-secret": destination.secret,
-				[requestIdHeader]: requestId,
-				...(trace ? { [traceparentHeader]: trace } : {}),
-				...(identity
-					? {
-							[agentHeader]: identity.agent,
-							[authKindHeader]: identity.kind,
-							[instanceHeader]: identity.id,
-							[scopesHeader]: identity.scopes.join(","),
-							[labelHeader]: identity.label,
-							[tokenExpiresHeader]: String(identity.expiresAt),
-						}
-					: {}),
-			},
-		},
+		`http://127.0.0.1:${destination.port}${managedIngress ? applicationIngressPath : targetPath}`,
+		{ headers },
 	);
 	if (
 		request.method !== "GET" &&
@@ -194,21 +195,25 @@ const relayResponse = (
 		)
 			return yield* authFailure(Effect.fail(new AuthError({ code: "session_invalid" })));
 		const connection = connectionTokens(response.headers.connection);
-		const responseHeaders = varyOnServiceWorker(
-			Object.fromEntries(
-				Object.entries(response.headers).filter(
-					([name]) =>
-						!hopHeaders.includes(name) &&
-						!connection.has(name) &&
-						name !== "x-boot-secret" &&
-						(!name.startsWith(headerPrefix) || [initVersionHeader, initStaleHeader].includes(name)) &&
-						name !== "set-cookie" &&
-						// One widens a worker's scope over boot's paths; the other could clear boot's session cookie.
-						name !== "service-worker-allowed" &&
-						name !== "clear-site-data",
-				),
-			),
-		);
+		const filteredResponseHeaders: Record<string, string> = {};
+		const rawResponseHeaders = response.headers;
+		for (const name in rawResponseHeaders) {
+			const value = rawResponseHeaders[name];
+			if (
+				value === undefined ||
+				hopHeaders.has(name) ||
+				connection.has(name) ||
+				name === "x-boot-secret" ||
+				name === "set-cookie" ||
+				// One widens a worker's scope over boot's paths; the other could clear boot's session cookie.
+				name === "service-worker-allowed" ||
+				name === "clear-site-data" ||
+				(name.startsWith(headerPrefix) && name !== initVersionHeader && name !== initStaleHeader)
+			)
+				continue;
+			filteredResponseHeaders[name] = value;
+		}
+		const responseHeaders = varyOnServiceWorker(filteredResponseHeaders);
 		const isEventStream =
 			url.pathname === "/api/events" || responseHeaders["content-type"]?.split(";")[0]?.trim() === "text/event-stream";
 		const cookies = connection.has("set-cookie")
@@ -245,7 +250,7 @@ const relayResponse = (
 			if (negotiable) {
 				headers = appendVary(headers, "Accept-Encoding");
 				if (request.method !== "HEAD" && acceptsGzip(request.headers["accept-encoding"])) {
-					const compressed = Bun.gzipSync(bytes, { level: 4 });
+					const compressed = Bun.gzipSync(bytes, { level: 1 });
 					if (compressed.byteLength < bytes.byteLength) {
 						bytes = new Uint8Array(compressed);
 						const nextHeaders: Record<string, string> = {

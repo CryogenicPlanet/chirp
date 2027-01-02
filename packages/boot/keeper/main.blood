@@ -1,0 +1,721 @@
+extern service KeeperSys {
+    fn install_signals() -> i32 = "keeper_install_signals"
+    fn signal_received() -> i32 = "keeper_signal_received"
+    fn spawn(
+        argv_blob: [u8],
+        env_blob: [u8],
+        cwd: [u8],
+        mut out_stdout_fd: i32,
+        mut out_stderr_fd: i32,
+    ) -> i32 = "keeper_spawn"
+    fn poll_loop(pid: i32, out_fd: i32, err_fd: i32, mut child_exited: i32) -> i32 = "keeper_poll_loop"
+    fn drain_stderr(err_fd: i32, max_ms: i32) = "keeper_drain_stderr"
+    fn close_fd(fd: i32) = "keeper_close_fd"
+    fn kill_group(pid: i32, sig: i32) -> i32 = "keeper_kill_group"
+    fn waitpid_nonblock(pid: i32) -> i32 = "keeper_waitpid_nonblock"
+    fn errno_esrch() -> i32 = "keeper_errno_esrch"
+    fn sigterm() -> i32 = "keeper_sigterm"
+    fn sigkill() -> i32 = "keeper_sigkill"
+    fn realpath(path: [u8], mut out: [u8]) -> i32 = "keeper_realpath"
+    fn lstat_info(path: [u8], mut mode_out: i32) -> i32 = "keeper_lstat_info"
+    fn chown_chmod(path: [u8], uid: i32, gid: i32, mode: i32) -> i32 = "keeper_chown_chmod"
+    fn mkdir_mode(path: [u8], mode: i32) -> i32 = "keeper_mkdir_mode"
+    fn copy_file(src: [u8], dst: [u8]) -> i32 = "keeper_copy_file"
+    fn write_receipt_atomic(receipt: [u8], attempt: [u8], isolated: i32) -> i32 = "keeper_write_receipt_atomic"
+    fn resolve_exec(name: [u8], path_env: [u8], mut out: [u8]) -> i32 = "keeper_resolve_exec"
+}
+
+pub struct ChildConfig {
+    pub entry: str
+    pub cwd: str
+    pub receipt: str
+    pub attempt: str
+    pub env: Vec<(str, str)>
+}
+
+pub struct KeeperFail {
+    pub msg: str
+}
+
+priv fn fail_msg(msg: str) -> KeeperFail {
+    KeeperFail { msg: msg.clone() }
+}
+
+pub fn is_hex64(s: str) -> bool {
+    if s.len() != 64 {
+        return false
+    }
+    for i in 0..64 {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_gen_source_cwd(s: str) -> bool {
+    if !s.starts_with("/data/gen/") || !s.ends_with("/source") {
+        return false
+    }
+    let mid_len = s.len() - 17
+    if mid_len == 0 {
+        return false
+    }
+    for i in 10..(10 + mid_len) {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn parse_config(raw: str) -> ChildConfig fails { KeeperFail } {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let entry = try { cur.field("entry")?.as_str()? } catch {
+        std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+    }
+    let cwd = try { cur.field("cwd")?.as_str()? } catch {
+        std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+    }
+    let receipt = try { cur.field("receipt")?.as_str()? } catch {
+        std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+    }
+    let attempt = try { cur.field("attempt")?.as_str()? } catch {
+        std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+    }
+    if entry.is_empty() || cwd.is_empty() || receipt.is_empty() || attempt.is_empty() {
+        fail fail_msg("Invalid app configuration")
+    }
+    let env_cur = cur.field("env") catch {
+        std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+    }
+    let env_pairs = parse_env_map(mut env_cur)?
+    ChildConfig {
+        entry: entry,
+        cwd: cwd,
+        receipt: receipt,
+        attempt: attempt,
+        env: env_pairs,
+    }
+}
+
+priv fn parse_env_map(mut cur: std.json.Cursor) -> Vec<(str, str)> fails { KeeperFail } {
+    let out: Vec<(str, str)> = []
+    loop {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+        }
+        let .Some(field) = next else { break }
+        let key = field.key_str() catch {
+            std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+        }
+        let val = field.value.as_str() catch {
+            std.json.Bad { .. } => fail fail_msg("Invalid app configuration")
+        }
+        out.push((move key, move val))
+    }
+    out
+}
+
+pub fn env_get(env: [(str, str)], key: str) -> Option<str> {
+    for i in 0..env.len() {
+        if env[i].0 == key {
+            return .Some(env[i].1.clone())
+        }
+    }
+    .None
+}
+
+pub fn env_set(mut env: Vec<(str, str)>, key: str, value: str) {
+    for i in 0..env.len() {
+        if env[i].0 == key {
+            env[i] = (key.clone(), value.clone())
+            return
+        }
+    }
+    env.push((key.clone(), value.clone()))
+}
+
+priv fn realpath_str(p: str) -> str needs { KeeperSys } fails { KeeperFail } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = KeeperSys.realpath(std.bytes.of_str(p).view_of(), mut buf.items.slice_mut(0, 4096))
+    if n < 0 {
+        fail fail_msg("Ownership path must be canonical")
+    }
+    let slice = buf.slice(0, n.to_u64())
+    std.text.from_utf8(slice) catch {
+        std.Malformed { .. } => fail fail_msg("Ownership path must be canonical")
+    }
+}
+
+priv fn regular_kind_mode(p: str) -> (i32, i32) needs { KeeperSys } fails { KeeperFail } {
+    let resolved = realpath_str(p)?
+    if resolved != p {
+        fail fail_msg("Ownership path must be canonical")
+    }
+    let mode: i32 = 0
+    let kind = KeeperSys.lstat_info(std.bytes.of_str(p).view_of(), mut mode)
+    if kind < 0 {
+        fail fail_msg("Ownership path missing")
+    }
+    (kind, mode)
+}
+
+priv fn path_exists(p: str) -> bool needs { KeeperSys } {
+    let mode: i32 = 0
+    KeeperSys.lstat_info(std.bytes.of_str(p).view_of(), mut mode) >= 0
+}
+
+priv fn own_tree(root: str, uid: i32, gid: i32, shared: bool) needs { KeeperSys, std.sys.Fs } fails { KeeperFail } {
+    let mode: i32 = 0
+    let kind = KeeperSys.lstat_info(std.bytes.of_str(root).view_of(), mut mode)
+    if kind < 0 {
+        fail fail_msg("Ownership path missing")
+    }
+    // Never follow symlinks when setting ownership.
+    if kind == 3 {
+        return
+    }
+    let resolved = realpath_str(root)?
+    if resolved != root {
+        return
+    }
+    if kind != 1 && kind != 2 {
+        fail fail_msg("Ownership tree contains a special file")
+    }
+    let target_mode = if kind == 2 {
+        if shared { 488 } else { 448 }
+    } else {
+        let base = if shared { 416 } else { 384 }
+        base | (mode & 73)
+    }
+    if KeeperSys.chown_chmod(std.bytes.of_str(root).view_of(), uid, gid, target_mode) != 0 {
+        fail fail_msg("Failed setting ownership")
+    }
+    if kind == 2 {
+        let entries = std.sys.Fs.list(root) catch {
+            std.sys.IoError { .. } => fail fail_msg("Failed reading ownership directory")
+        }
+        for i in 0..entries.len() {
+            let child = std.path.join(root, entries[i].name)
+            own_tree(child, uid, gid, shared)?
+        }
+    }
+}
+
+priv fn share_pages(directory: str) needs { KeeperSys, std.sys.Fs } fails { KeeperFail } {
+    let (kind, _mode) = regular_kind_mode(directory)?
+    if kind != 1 && kind != 2 {
+        fail fail_msg("Invalid page tree")
+    }
+    let target_mode = if kind == 2 { 1528 } else { -1 }
+    if KeeperSys.chown_chmod(std.bytes.of_str(directory).view_of(), 1000, 1003, target_mode) != 0 {
+        fail fail_msg("Failed sharing pages")
+    }
+    if kind == 2 {
+        let entries = std.sys.Fs.list(directory) catch {
+            std.sys.IoError { .. } => fail fail_msg("Failed reading pages directory")
+        }
+        for i in 0..entries.len() {
+            share_pages(std.path.join(directory, entries[i].name))?
+        }
+    }
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+pub fn pct_decode(s: str) -> str fails { KeeperFail } {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 37 {
+            if i + 2 >= s.len() {
+                fail fail_msg("store_descriptor_invalid")
+            }
+            let .Some(hi) = hex_val(s.byte(i + 1)) else { fail fail_msg("store_descriptor_invalid") }
+            let .Some(lo) = hex_val(s.byte(i + 2)) else { fail fail_msg("store_descriptor_invalid") }
+            out.push_byte((hi * 16) + lo)
+            i += 3
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => fail fail_msg("store_descriptor_invalid")
+    }
+}
+
+priv fn has_bad_descriptor_char(s: str, allow_space: bool) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 92 || b == 127 || b < 32 { return true }
+        if !allow_space && (b == 32 || b == 63 || b == 35) { return true }
+    }
+    false
+}
+
+pub fn valid_file_path(filename: str) -> bool {
+    if !filename.starts_with("/") || filename == "/" || has_bad_descriptor_char(filename, true) {
+        return false
+    }
+    let rest = filename[1..filename.len()].clone()
+    let parts = rest.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." {
+            return false
+        }
+    }
+    true
+}
+
+pub fn parse_file_store(raw: str) -> str fails { KeeperFail } {
+    if !raw.starts_with("file:/") || raw.starts_with("file://") || has_bad_descriptor_char(raw, false) {
+        fail fail_msg("store_descriptor_invalid")
+    }
+    let filename = pct_decode(raw[5..raw.len()])?
+    if !valid_file_path(filename) {
+        fail fail_msg("store_descriptor_invalid")
+    }
+    filename
+}
+
+pub fn is_remote_store(raw: str) -> bool {
+    let prefix_len: u64 = if raw.starts_with("postgres://") {
+        11
+    } else if raw.starts_with("postgresql://") {
+        13
+    } else if raw.starts_with("mysql://") {
+        8
+    } else {
+        return false
+    }
+    if has_bad_descriptor_char(raw, false) {
+        return false
+    }
+    let rest = raw[prefix_len..raw.len()].clone()
+    let slash = rest.find("/") catch { NotFound { .. } => return false }
+    if slash == 0 || slash + 1 >= rest.len() {
+        return false
+    }
+    let authority = rest[0..slash].clone()
+    let db_raw = rest[(slash + 1)..rest.len()].clone()
+    // Reject extra path segments or empty host.
+    if db_raw.contains("/") {
+        return false
+    }
+    let host_part = if authority.contains("@") {
+        let at_idx = authority.find("@") catch { NotFound { .. } => return false }
+        let userinfo = authority[0..at_idx].clone()
+        // Validate percent-escapes in credentials without retaining them.
+        if (try pct_decode(userinfo)).is_err() {
+            return false
+        }
+        authority[(at_idx + 1)..authority.len()].clone()
+    } else {
+        authority
+    }
+    if host_part.is_empty() || host_part.starts_with(":") {
+        return false
+    }
+    let db = pct_decode(db_raw) catch { KeeperFail { .. } => return false }
+    if db.is_empty() || db == "." || db == ".." || db.contains("/") || has_bad_descriptor_char(db, true) {
+        return false
+    }
+    true
+}
+
+pub fn encode_file_store(filename: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("file:")
+    let hex = "0123456789ABCDEF"
+    for i in 0..filename.len() {
+        let b = filename.byte(i)
+        let safe = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126 || b == 47
+        if safe {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "file:/invalid" }
+}
+
+priv fn prepare_app(move cfg: ChildConfig) -> ChildConfig needs { KeeperSys, std.sys.Fs } fails { KeeperFail } {
+    let expected_runtime = cfg.cwd.clone()
+    expected_runtime.push(".runtime/server.js")
+    let cwd_slash = cfg.cwd.clone()
+    cwd_slash.push("/")
+    let valid_entry = cfg.entry.starts_with(cwd_slash) || cfg.entry == expected_runtime
+    if !is_valid_gen_source_cwd(cfg.cwd) || !valid_entry {
+        fail fail_msg("Invalid app snapshot")
+    }
+    let expected_receipt = "/data/attempts/${cfg.attempt}.closed"
+    if !is_hex64(cfg.attempt) || cfg.receipt != expected_receipt {
+        fail fail_msg("Invalid app receipt")
+    }
+
+    let descriptor = env_get(cfg.env.view_of(), "APP_STORE")
+    let legacy = env_get(cfg.env.view_of(), "APP_DATABASE")
+    let is_remote = false
+    let filename = ""
+    if descriptor is .Some(raw) {
+        if raw.starts_with("file:") {
+            filename = parse_file_store(raw)?
+            if legacy is .Some(leg) {
+                if leg != filename {
+                    fail fail_msg("APP_STORE: store_descriptor_mismatch")
+                }
+            }
+        } else if is_remote_store(raw) {
+            if legacy is .Some(_) {
+                fail fail_msg("Invalid remote app configuration")
+            }
+            is_remote = true
+        } else {
+            fail fail_msg("APP_STORE: store_descriptor_invalid")
+        }
+    } else if legacy is .Some(leg) {
+        if !valid_file_path(leg) {
+            fail fail_msg("APP_DATABASE: store_descriptor_invalid")
+        }
+        filename = leg
+    } else {
+        fail fail_msg("APP_STORE or APP_DATABASE: store_descriptor_invalid")
+    }
+
+    let _ = regular_kind_mode(cfg.entry)?
+    if path_exists("/data/prepared") {
+        own_tree("/data/prepared", 1000, 1003, true)?
+    }
+    own_tree(cfg.cwd, 1000, 1003, true)?
+    let gen_parent = std.path.parent(cfg.cwd) catch {
+        NotFound { .. } => fail fail_msg("Invalid app snapshot")
+    }
+    let _ = regular_kind_mode("/data/gen")?
+    if KeeperSys.chown_chmod(std.bytes.of_str("/data/gen").view_of(), 1000, 1003, 488) != 0 {
+        fail fail_msg("Failed owning /data/gen")
+    }
+    let _ = regular_kind_mode(gen_parent)?
+    if KeeperSys.chown_chmod(std.bytes.of_str(gen_parent).view_of(), 1000, 1003, 488) != 0 {
+        fail fail_msg("Failed owning generation directory")
+    }
+    let board_dir = cfg.cwd.clone()
+    board_dir.push(".board")
+    if path_exists(board_dir) {
+        own_tree(board_dir, 1000, 1003, true)?
+    }
+    let runtime_dir = cfg.cwd.clone()
+    runtime_dir.push(".runtime")
+    if path_exists(runtime_dir) {
+        own_tree(runtime_dir, 1000, 1003, true)?
+    }
+    if path_exists("/data/pages") {
+        share_pages("/data/pages")?
+    }
+
+    if is_remote {
+        env_set(mut cfg.env, "TMPDIR", "/data/runtime")
+        env_set(mut cfg.env, "HOME", "/data/runtime")
+        return cfg
+    }
+
+    let state = env_get(cfg.env.view_of(), "STATE") ?? ""
+    if state != "rehearsal" {
+        if filename != "/data/store/comms.db" {
+            fail fail_msg("Invalid live database")
+        }
+        let wal = filename.clone()
+        wal.push("-wal")
+        let shm = filename.clone()
+        shm.push("-shm")
+        let db_files: Vec<str> = [filename.clone(), move wal, move shm]
+        for i in 0..db_files.len() {
+            let f = db_files[i]
+            if path_exists(f) {
+                let (k, _) = regular_kind_mode(f)?
+                if k != 1 {
+                    fail fail_msg("Invalid live database")
+                }
+                if KeeperSys.chown_chmod(std.bytes.of_str(f).view_of(), 1001, 1003, 432) != 0 {
+                    fail fail_msg("Failed owning live database")
+                }
+            }
+        }
+        env_set(mut cfg.env, "TMPDIR", "/data/runtime")
+        env_set(mut cfg.env, "HOME", "/data/runtime")
+        return cfg
+    }
+
+    if !filename.starts_with("/data/") {
+        fail fail_msg("Invalid rehearsal database")
+    }
+    let (rk, _) = regular_kind_mode(filename)?
+    if rk != 1 {
+        fail fail_msg("Invalid rehearsal database")
+    }
+    let rdir = "/data/rehearsals/${cfg.attempt}"
+    if KeeperSys.mkdir_mode(std.bytes.of_str(rdir).view_of(), 448) != 0 {
+        fail fail_msg("Failed creating rehearsal directory")
+    }
+    let rdb = rdir.clone()
+    rdb.push("/comms.db")
+    if KeeperSys.copy_file(std.bytes.of_str(filename).view_of(), std.bytes.of_str(rdb).view_of()) != 0 {
+        fail fail_msg("Failed copying rehearsal database")
+    }
+    own_tree(rdir, 1001, 1003, false)?
+    env_set(mut cfg.env, "APP_STORE", encode_file_store(rdb))
+    env_set(mut cfg.env, "APP_DATABASE", rdb)
+    cfg
+}
+
+priv fn remove_dir_best_effort(dir: str) needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return
+    }
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => {
+            let _ = try std.sys.Fs.remove(dir)
+            return
+        }
+    }
+    for i in 0..entries.len() {
+        let p = std.path.join(dir, entries[i].name)
+        remove_dir_best_effort(p)
+    }
+    let _ = try std.sys.Fs.remove(dir)
+}
+
+priv fn group_running(pid: i32) -> bool needs { KeeperSys } fails { KeeperFail } {
+    let rc = KeeperSys.kill_group(pid, 0)
+    if rc == 0 {
+        return true
+    }
+    if rc == -KeeperSys.errno_esrch() {
+        return false
+    }
+    fail fail_msg("Child group closure could not be verified")
+}
+
+priv fn close_group(pid: i32, already_exited: bool) needs { KeeperSys, std.sys.Clock } fails { KeeperFail } {
+    let reaped = already_exited
+    if group_running(pid)? {
+        let _ = KeeperSys.kill_group(pid, KeeperSys.sigterm())
+        let waited_ms: i32 = 0
+        while waited_ms < 2000 {
+            if !reaped {
+                let w = KeeperSys.waitpid_nonblock(pid)
+                if w > 0 { reaped = true }
+            }
+            if !group_running(pid)? {
+                break
+            }
+            std.time.sleep(std.time.millis(20))
+            waited_ms += 20
+        }
+        if group_running(pid)? {
+            let _ = KeeperSys.kill_group(pid, KeeperSys.sigkill())
+        }
+    }
+    for _ in 0..25 {
+        if !reaped {
+            let w = KeeperSys.waitpid_nonblock(pid)
+            if w > 0 { reaped = true }
+        }
+        if !group_running(pid)? {
+            return
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+    if group_running(pid)? {
+        fail fail_msg("Child group closure could not be verified")
+    }
+}
+
+pub fn pack_nul_blob(items: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        out.push_str(items[i])
+        out.push_byte(0)
+    }
+    out
+}
+
+pub fn pack_env_blob(env: [(str, str)]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0..env.len() {
+        out.push_str(env[i].0)
+        out.push_byte(61)
+        out.push_str(env[i].1)
+        out.push_byte(0)
+    }
+    out
+}
+
+priv fn resolve_bun_exec(isolated: bool) -> str needs { KeeperSys, std.sys.Env } fails { KeeperFail } {
+    if isolated {
+        return "/usr/local/bin/bun"
+    }
+    if std.sys.Env.var("COMMS_BUN_EXEC") is .Some(explicit) {
+        if !explicit.is_empty() {
+            return explicit
+        }
+    }
+    let path_env = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = KeeperSys.resolve_exec(
+        std.bytes.of_str("bun").view_of(),
+        std.bytes.of_str(path_env).view_of(),
+        mut buf.items.slice_mut(0, 4096),
+    )
+    if n < 0 {
+        fail fail_msg("Could not locate bun executable")
+    }
+    let slice = buf.slice(0, n.to_u64())
+    std.text.from_utf8(slice) catch {
+        std.Malformed { .. } => fail fail_msg("Could not locate bun executable")
+    }
+}
+
+priv fn run_keeper() needs { KeeperSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { KeeperFail } {
+    if KeeperSys.install_signals() != 0 {
+        fail fail_msg("Failed installing signal handlers")
+    }
+    let .Some(raw_cfg) = std.sys.Env.var("COMMS_CHILD_CONFIG") else {
+        fail fail_msg("Invalid app configuration")
+    }
+    let supplied = parse_config(raw_cfg)?
+    let isolated = (std.sys.Env.var("COMMS_ISOLATED") ?? "false") == "true"
+
+    if isolated {
+        let expected_receipt = "/data/attempts/${supplied.attempt}.closed"
+        if !is_hex64(supplied.attempt) || supplied.receipt != expected_receipt {
+            fail fail_msg("Invalid app receipt")
+        }
+    }
+
+    let receipt_path = supplied.receipt.clone()
+    let attempt_id = supplied.attempt.clone()
+    let is_rehearsal = (env_get(supplied.env.view_of(), "STATE") ?? "") == "rehearsal"
+
+    let cfg = if isolated {
+        prepare_app(move supplied) catch {
+            KeeperFail { msg } => {
+                if is_rehearsal {
+                    remove_dir_best_effort("/data/rehearsals/$attempt_id")
+                }
+                let _ = KeeperSys.write_receipt_atomic(
+                    std.bytes.of_str(receipt_path).view_of(),
+                    std.bytes.of_str(attempt_id).view_of(),
+                    1,
+                )
+                fail fail_msg(msg)
+            }
+        }
+    } else {
+        supplied
+    }
+
+    if KeeperSys.signal_received() != 0 {
+        if isolated {
+            if is_rehearsal {
+                remove_dir_best_effort("/data/rehearsals/$attempt_id")
+            }
+            let _ = KeeperSys.write_receipt_atomic(
+                std.bytes.of_str(receipt_path).view_of(),
+                std.bytes.of_str(attempt_id).view_of(),
+                1,
+            )
+        }
+        return
+    }
+
+    let bun_path = resolve_bun_exec(isolated)?
+    let argv: Vec<str> = if isolated {
+        [
+            "/usr/bin/setpriv",
+            "--reuid=1001",
+            "--regid=1003",
+            "--clear-groups",
+            "--no-new-privs",
+            "--bounding-set=-all",
+            "--inh-caps=-all",
+            "--ambient-caps=-all",
+            move bun_path,
+            cfg.entry.clone(),
+        ]
+    } else {
+        [move bun_path, cfg.entry.clone()]
+    }
+
+    let argv_blob = pack_nul_blob(argv.view_of())
+    let env_blob = pack_env_blob(cfg.env.view_of())
+    let out_fd: i32 = -1
+    let err_fd: i32 = -1
+    let pid = KeeperSys.spawn(
+        argv_blob.view_of(),
+        env_blob.view_of(),
+        std.bytes.of_str(cfg.cwd).view_of(),
+        mut out_fd,
+        mut err_fd,
+    )
+    if pid < 0 {
+        fail fail_msg("Failed spawning child process")
+    }
+
+    let pid_line = "COMMS_CHILD_PID=$pid\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(pid_line).view_of())
+
+    let child_exited: i32 = 0
+    let _ = KeeperSys.poll_loop(pid, out_fd, err_fd, mut child_exited)
+    KeeperSys.close_fd(out_fd)
+
+    close_group(pid, child_exited != 0) catch {
+        KeeperFail { msg } => {
+            KeeperSys.drain_stderr(err_fd, 500)
+            KeeperSys.close_fd(err_fd)
+            fail fail_msg(msg)
+        }
+    }
+
+    if isolated && is_rehearsal {
+        remove_dir_best_effort("/data/rehearsals/$attempt_id")
+    }
+
+    let rrc = KeeperSys.write_receipt_atomic(
+        std.bytes.of_str(receipt_path).view_of(),
+        std.bytes.of_str(attempt_id).view_of(),
+        if isolated { 1 } else { 0 },
+    )
+    KeeperSys.drain_stderr(err_fd, 500)
+    KeeperSys.close_fd(err_fd)
+    if rrc != 0 {
+        fail fail_msg("Failed writing closure receipt")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, KeeperSys } {
+        run_keeper() catch {
+            KeeperFail { msg } => {
+                std.sys.Stdio.eprintln(msg)
+                return 1
+            }
+        }
+    }
+    0
+}

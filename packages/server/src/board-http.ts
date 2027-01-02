@@ -95,6 +95,28 @@ const board = (directory: string, cache: Map<string, CachedBoardAsset>, budget: 
 						status: 503,
 						headers: boardHeaders,
 					});
+		const baseHeaders = asset ? assetHeaders : boardHeaders;
+		const candidate = path.join(directory, ...parts);
+		const existing = cache.get(candidate);
+		if (existing !== undefined) {
+			const info = yield* fs.stat(candidate).pipe(Effect.orElseSucceed(() => null));
+			if (info !== null && info.type === "File") {
+				const mtimeMs = Option.map(info.mtime, (date) => date.getTime()).pipe(Option.getOrElse(() => -1));
+				if (existing.mtimeMs === mtimeMs && existing.size === Number(info.size)) {
+					const useGzip = existing.gzip !== null && acceptsGzip(request.headers["accept-encoding"]);
+					return HttpServerResponse.uint8Array(useGzip && existing.gzip !== null ? existing.gzip : existing.raw, {
+						contentType: existing.contentType,
+						headers: useGzip
+							? { ...baseHeaders, "content-encoding": "gzip", vary: "Accept-Encoding" }
+							: existing.gzip !== null
+								? { ...baseHeaders, vary: "Accept-Encoding" }
+								: baseHeaders,
+					});
+				}
+			}
+			budget.totalBytes -= existing.bytes;
+			cache.delete(candidate);
+		}
 		if (!(yield* fs.exists(directory))) return unavailable();
 		let target = directory;
 		if ((yield* fs.realPath(target)) !== target) return unavailable();
@@ -135,7 +157,6 @@ const board = (directory: string, cache: Map<string, CachedBoardAsset>, budget: 
 					budget.totalBytes += bytes;
 				}
 			}
-			const baseHeaders = asset ? assetHeaders : boardHeaders;
 			const useGzip = cached.gzip !== null && acceptsGzip(request.headers["accept-encoding"]);
 			return HttpServerResponse.uint8Array(useGzip && cached.gzip !== null ? cached.gzip : cached.raw, {
 				contentType: cached.contentType,
@@ -147,7 +168,7 @@ const board = (directory: string, cache: Map<string, CachedBoardAsset>, budget: 
 			});
 		}
 		return yield* HttpServerResponse.file(target, {
-			headers: asset ? assetHeaders : boardHeaders,
+			headers: baseHeaders,
 		});
 	}).pipe(failure);
 

@@ -120,15 +120,33 @@ const serviceWorkerRefused = () =>
 	);
 
 export const proxy = Effect.gen(function* () {
+	const request = yield* HttpServerRequest.HttpServerRequest;
+	const rawUrl = request.url;
+	if (
+		rawUrl === "/health" &&
+		request.headers[serviceWorkerHeader] === undefined &&
+		(request.method === "GET" || request.method === "HEAD")
+	) {
+		return HttpServerResponse.jsonUnsafe({ status: "ok", revision: yield* buildRevision });
+	}
 	const { child, authConfig, editing, requests, backups, restores, captures, phase, restart, storeIdentity } =
 		yield* BootHttp;
 	const ingress = yield* Ref.get((yield* BootHttp).ingress);
 	const auth = yield* Auth;
 	const events = yield* Events;
-	const request = yield* HttpServerRequest.HttpServerRequest;
 	const started = yield* Clock.monotonicTimeNanos;
-	const url = new URL(request.url, "http://localhost");
-	const path = url.pathname;
+	const qIndex = rawUrl.indexOf("?");
+	const rawPath = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+	const needsUrlParse =
+		!rawPath.startsWith("/") ||
+		rawPath.startsWith("//") ||
+		rawPath.includes("%") ||
+		rawPath.includes("\\") ||
+		rawPath.includes("..");
+	const parsedUrl = needsUrlParse ? new URL(rawUrl, "http://localhost") : null;
+	const path = parsedUrl ? parsedUrl.pathname : rawPath;
+	const search = parsedUrl ? parsedUrl.search : qIndex === -1 ? "" : rawUrl.slice(qIndex);
+	const url = { pathname: path, search };
 	const crypto = yield* Crypto.Crypto;
 	const requestId = Buffer.from(yield* crypto.randomBytes(16)).toString("hex");
 	// Polls and the child protocol must not manufacture events that wake themselves.
@@ -332,7 +350,8 @@ export const proxy = Effect.gen(function* () {
 			const publicResponse = yield* publicRoute;
 			if (publicResponse) return publicResponse;
 			const channel = yield* grantChannel(request, child);
-			if (channel === null || !grantPathAllowed(request.method, url)) return authErrorResponse("grant_forbidden");
+			if (channel === null || !grantPathAllowed(request.method, parsedUrl ?? new URL(rawUrl, "http://localhost")))
+				return authErrorResponse("grant_forbidden");
 			if ((yield* Ref.get(phase))._tag === "Stopping") return authErrorResponse("boot_unavailable", 503);
 			// The enclosing app request is itself admitted, so nothing past here may wait on a freeze or the operation
 			// gate: admission, page publication and reload each refuse with board_busy instead of queuing.

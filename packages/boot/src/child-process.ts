@@ -70,6 +70,21 @@ export const launchChild = Effect.fn("launchChild")(function* (options: Launch, 
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
 	const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
+	const nativeCandidates = [
+		yield* path.fromFileUrl(new URL(`./child-keeper`, import.meta.url)),
+		yield* path.fromFileUrl(new URL(`../dist/child-keeper`, import.meta.url)),
+		yield* path.fromFileUrl(new URL(`../../boot/dist/child-keeper`, import.meta.url)),
+	];
+	let nativeKeeper: string | undefined;
+	if (!isolated) {
+		for (const candidate of nativeCandidates) {
+			const info = yield* fs.stat(candidate).pipe(Effect.orElseSucceed(() => null));
+			if (info !== null && info.type === "File" && (info.mode & 0o111) !== 0) {
+				nativeKeeper = candidate;
+				break;
+			}
+		}
+	}
 	const siblingEntry = yield* path.fromFileUrl(new URL(`./child-keeper.${extension}`, import.meta.url));
 	const entry = (yield* fs.exists(siblingEntry))
 		? siblingEntry
@@ -93,10 +108,12 @@ export const launchChild = Effect.fn("launchChild")(function* (options: Launch, 
 		const handle = yield* spawner
 			.spawn(
 				ChildProcess.make(
-					isolated ? "/usr/bin/sudo" : process.execPath,
-					isolated ? ["-n", "/opt/comms/deployment/child-keeper"] : [entry],
+					isolated ? "/usr/bin/sudo" : (nativeKeeper ?? process.execPath),
+					isolated ? ["-n", "/opt/comms/deployment/child-keeper"] : nativeKeeper ? [] : [entry],
 					{
-						env: { COMMS_CHILD_CONFIG: configuration },
+						env: nativeKeeper
+							? { COMMS_CHILD_CONFIG: configuration, COMMS_BUN_EXEC: process.execPath }
+							: { COMMS_CHILD_CONFIG: configuration },
 						stdin: "pipe",
 						stdout: "pipe",
 						stderr: "pipe",

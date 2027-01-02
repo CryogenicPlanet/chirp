@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
 umask 002
+if [ -x /opt/comms/packages/boot/dist/child-keeper ]; then
+	exec /usr/bin/env -i COMMS_ISOLATED=true COMMS_CHILD_CONFIG="$COMMS_CHILD_CONFIG" /opt/comms/packages/boot/dist/child-keeper
+fi
 exec /usr/bin/env -i COMMS_ISOLATED=true COMMS_CHILD_CONFIG="$COMMS_CHILD_CONFIG" /usr/local/bin/bun /opt/comms/packages/boot/dist/child-keeper.js

@@ -4,7 +4,7 @@ import { SqlClient, type Statement } from "effect/unstable/sql";
 import { KernelError } from "../../kernel/boot-channel.ts";
 
 import { Messages } from "./messages.ts";
-import { StoredMessage } from "./stored-message.ts";
+import { decodeStoredMessages, parseJsonObject } from "./stored-message.ts";
 import { topicPathDetail, validTopic } from "./topic-path.ts";
 import type { Identity } from "../../kernel/identity.ts";
 import { publishedTopics } from "./published-topics.ts";
@@ -17,11 +17,59 @@ const PublishedTopic = Schema.Struct({
 	archived_at: Schema.NullOr(Schema.Int),
 	deleted_at: Schema.NullOr(Schema.Int),
 });
-const PublishedTopics = Schema.decodeUnknownEffect(Schema.Array(PublishedTopic));
-const TopicActivity = Schema.decodeUnknownEffect(
+const PublishedTopicsSchema = Schema.decodeUnknownEffect(Schema.Array(PublishedTopic));
+const TopicActivitySchema = Schema.decodeUnknownEffect(
 	Schema.Array(Schema.Struct({ topic: Schema.String, last_seq: Schema.Int, unread: Schema.Int })),
 );
-const RecentMessages = Schema.decodeUnknownEffect(Schema.Array(StoredMessage));
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+const PublishedTopics = (rows: ReadonlyArray<unknown>) => {
+	const out: Array<typeof PublishedTopic.Type> = [];
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i];
+		if (!isRecord(row)) return PublishedTopicsSchema(rows);
+		const path = row.path;
+		const name = row.name;
+		const archived_at = row.archived_at;
+		const deleted_at = row.deleted_at;
+		const rawMeta = row.meta;
+		if (
+			typeof path !== "string" ||
+			typeof name !== "string" ||
+			(archived_at !== null && (typeof archived_at !== "number" || !Number.isSafeInteger(archived_at))) ||
+			(deleted_at !== null && (typeof deleted_at !== "number" || !Number.isSafeInteger(deleted_at))) ||
+			typeof rawMeta !== "string"
+		)
+			return PublishedTopicsSchema(rows);
+		const meta = parseJsonObject(rawMeta);
+		if (meta === null) return PublishedTopicsSchema(rows);
+		out.push({ path, name, meta, archived_at, deleted_at });
+	}
+	return Effect.succeed<ReadonlyArray<typeof PublishedTopic.Type>>(out);
+};
+const TopicActivity = (rows: ReadonlyArray<unknown>) => {
+	const out: Array<{ readonly topic: string; readonly last_seq: number; readonly unread: number }> = [];
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i];
+		if (!isRecord(row)) return TopicActivitySchema(rows);
+		const topic = row.topic;
+		const last_seq = row.last_seq;
+		const unread = row.unread;
+		if (
+			typeof topic !== "string" ||
+			typeof last_seq !== "number" ||
+			!Number.isSafeInteger(last_seq) ||
+			typeof unread !== "number" ||
+			!Number.isSafeInteger(unread)
+		)
+			return TopicActivitySchema(rows);
+		out.push({ topic, last_seq, unread });
+	}
+	return Effect.succeed<ReadonlyArray<{ readonly topic: string; readonly last_seq: number; readonly unread: number }>>(
+		out,
+	);
+};
+const RecentMessages = decodeStoredMessages;
 /** The path itself and every ancestor, exactly the paths `isDescendant` or equality would match. */
 const lineage = (path: string) => [path, ...Array.from(path.matchAll(/\//g), (match) => path.slice(0, match.index))];
 const covered = (path: string, roots: ReadonlySet<string>) => lineage(path).some((ancestor) => roots.has(ancestor));
