@@ -44,8 +44,15 @@ export const routes = Layer.mergeAll(
 			`/page-assets/${name}`,
 			Effect.gen(function* () {
 				const path = yield* Path.Path;
-				const resolved = yield* Effect.try(() => import.meta.resolve(dependency));
-				return yield* HttpServerResponse.file(yield* path.fromFileUrl(new URL(resolved)), {
+				const resolved = yield* Effect.try(() => {
+					try {
+						return Bun.resolveSync(dependency, process.cwd());
+					} catch {
+						return import.meta.resolve(dependency);
+					}
+				});
+				const file = resolved.startsWith("file://") ? yield* path.fromFileUrl(new URL(resolved)) : resolved;
+				return yield* HttpServerResponse.file(file, {
 					contentType: name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
 					headers,
 				});

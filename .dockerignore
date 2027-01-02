@@ -14,6 +14,8 @@
 !tsconfig.base.json
 !packages/
 !packages/boot/
+!packages/boot/keeper/
+!packages/boot/keeper/**
 !packages/storage/
 !packages/storage/docs/
 !packages/storage/docs/**

@@ -7,14 +7,22 @@ import type { Identity } from "../../kernel/identity.ts";
 
 export const ReadInput = Schema.Struct({ topic: Schema.String, seq: Schema.Int });
 export const ReadResult = ReadInput;
+const ReadSeqRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ seq: Schema.Int })));
 // Returned messages already prove the publication ceiling. View metadata has no event or receipt.
 export const markRead = (sql: SqlClient, mutate: Mutate, identity: Identity, input: typeof ReadInput.Type) =>
-	mutate({
-		body: () =>
-			Effect.gen(function* () {
-				yield* sql`INSERT INTO ${sql("reads")}(instance,topic,seq) VALUES(${identity.instance},${input.topic},${input.seq}) ${on(sql, { sqlite: () => sql`ON CONFLICT(instance,topic) DO UPDATE SET seq=excluded.seq WHERE reads.seq<excluded.seq`, pg: () => sql`ON CONFLICT(instance,topic) DO UPDATE SET seq=excluded.seq WHERE reads.seq<excluded.seq`, mysql: () => sql`ON DUPLICATE KEY UPDATE seq=GREATEST(seq,${input.seq})` })}`;
-				return { outcome: undefined, events: [] };
-			}),
+	Effect.gen(function* () {
+		const existing =
+			yield* sql`SELECT seq FROM ${sql("reads")} WHERE instance=${identity.instance} AND topic=${input.topic}`.pipe(
+				Effect.flatMap(ReadSeqRows),
+			);
+		if (existing[0] !== undefined && existing[0].seq >= input.seq) return;
+		yield* mutate({
+			body: () =>
+				Effect.gen(function* () {
+					yield* sql`INSERT INTO ${sql("reads")}(instance,topic,seq) VALUES(${identity.instance},${input.topic},${input.seq}) ${on(sql, { sqlite: () => sql`ON CONFLICT(instance,topic) DO UPDATE SET seq=excluded.seq WHERE reads.seq<excluded.seq`, pg: () => sql`ON CONFLICT(instance,topic) DO UPDATE SET seq=excluded.seq WHERE reads.seq<excluded.seq`, mysql: () => sql`ON DUPLICATE KEY UPDATE seq=GREATEST(seq,${input.seq})` })}`;
+					return { outcome: undefined, events: [] };
+				}),
+		});
 	});
 
 const Seqs = Schema.Array(Schema.Struct({ seq: Schema.Int }));

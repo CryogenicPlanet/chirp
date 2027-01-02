@@ -6,7 +6,7 @@ import { assertWriterHealthy } from "./lifecycle.ts";
 import { assertSqlPublished } from "./sql-publication.ts";
 import { makeReadSnapshot } from "./read-snapshot.ts";
 import { makeOutboxRelay } from "./outbox.ts";
-import { makeMutate, type Mutation } from "./mutate.ts";
+import { makeMutate } from "./mutate.ts";
 import { recordOperationalEvent, type OperationalEvent } from "./operational-events.ts";
 import { writeSql } from "./sql-write.ts";
 import type { SqlInput } from "./sql-input.ts";
@@ -20,17 +20,27 @@ const make = Effect.gen(function* () {
 	const mutex = yield* Semaphore.make(1);
 	const pending = yield* Queue.dropping<void>(1);
 	const wake = Queue.offer(pending, undefined).pipe(Effect.asVoid);
-	const relay = makeOutboxRelay(sql, boot, wake);
-	const apply = makeMutate(sql, crypto, boot, relay, mutex);
-	const mutate = <A, E, R>(input: Mutation<A, E, R>) => apply(input).pipe(Effect.ensuring(wake));
-	const fence = Effect.gen(function* () {
+	const relay = makeOutboxRelay(sql, boot, wake, true);
+	const relayOutboxOnly = makeOutboxRelay(sql, boot, wake, false);
+	const mutate = makeMutate(sql, crypto, boot, relayOutboxOnly, mutex, wake);
+	const rawFence = Effect.gen(function* () {
 		const probe = Option.getOrNull(yield* Effect.serviceOption(HealthProbe));
 		if (probe) return { published_through: yield* Ref.get(probe.ceiling) };
-		const value = yield* boot.fence;
-		yield* assertSqlPublished(sql, boot.epoch, value.published_through);
-		return value;
+		return yield* boot.fence;
 	});
-	const { read, quiesce } = yield* makeReadSnapshot(sql, boot.epoch, mutex, fence, relay, yield* Effect.scope);
+	const fence = rawFence.pipe(
+		Effect.tap((value) =>
+			Effect.serviceOption(HealthProbe).pipe(
+				Effect.flatMap(
+					Option.match({
+						onNone: () => assertSqlPublished(sql, boot.epoch, value.published_through),
+						onSome: () => Effect.void,
+					}),
+				),
+			),
+		),
+	);
+	const { read, quiesce } = yield* makeReadSnapshot(sql, boot.epoch, mutex, rawFence, relay, yield* Effect.scope);
 	return {
 		wake,
 		runRelay: <E, R>(pass: Effect.Effect<void, E, R>) =>

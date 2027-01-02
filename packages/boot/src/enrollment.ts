@@ -1,8 +1,9 @@
+import { on } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { readOwner, requireOwner } from "./owner.ts";
 import { authSecrets, refuse, committed, captureRefusal } from "./auth-primitives.ts";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
-import { Clock, Crypto, Effect, Schema, Struct, type Semaphore } from "effect";
+import { Clock, Crypto, Effect, Ref, Schema, Struct, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { AuthError } from "./auth-error.ts";
 import { Events } from "./events.ts";
@@ -50,6 +51,17 @@ const enrollmentRow = Schema.Struct({
 	refresh_seconds: Schema.NullOr(Schema.Int),
 });
 const tokenRow = Token.mapFields(Struct.pick(["id", "family", "agent", "label", "scopes", "expires_at", "revoked_at"]));
+const tokenAuthRow = Schema.Struct({
+	...tokenRow.fields,
+	last_used_at: Schema.NullOr(Schema.Int),
+});
+const tokenAuthRows = Schema.decodeUnknownEffect(Schema.Array(tokenAuthRow));
+const idRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })));
+const tokenStateRows = Schema.decodeUnknownEffect(
+	Schema.Array(Schema.Struct({ expires_at: Schema.Int, revoked_at: Schema.NullOr(Schema.Int) })),
+);
+const tokenLastUsedIntervalMs = 10_000;
+const nextExpiryRows = Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ next_at: Schema.NullOr(Schema.Int) })));
 /** Boot and the board's human are reserved; before setup names the human, only boot is. */
 const agentName = (name: string, owner: string | null) =>
 	/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) && name !== owner && name !== "boot";
@@ -72,6 +84,7 @@ type HeldCollection =
 export const makeEnrollment = <E, R>(
 	verify: (params: EnrollmentDecision, proof: AssertionProof) => Effect.Effect<void, E, R>,
 	mutex: Semaphore.Semaphore,
+	nextReceiptExpiry?: Ref.Ref<number | null>,
 ) =>
 	Effect.gen(function* () {
 		const sql = yield* SqlClient.SqlClient;
@@ -324,59 +337,119 @@ export const makeEnrollment = <E, R>(
 					} satisfies HeldCollection;
 				}),
 			);
+		const stampTokenUse = (id: string, now: number) =>
+			on(sql, {
+				sqlite: () =>
+					sql`UPDATE tokens SET last_used_at=${now} WHERE id=${id} AND revoked_at IS NULL AND expires_at>${now} RETURNING id`.pipe(
+						Effect.flatMap(idRows),
+						Effect.map((rows) => rows.length === 1),
+					),
+				pg: () =>
+					sql`UPDATE tokens SET last_used_at=${now} WHERE id=${id} AND revoked_at IS NULL AND expires_at>${now} RETURNING id`.pipe(
+						Effect.flatMap(idRows),
+						Effect.map((rows) => rows.length === 1),
+					),
+				mysql: () =>
+					sql.withTransaction(
+						Effect.gen(function* () {
+							const rows = yield* sql`SELECT expires_at,revoked_at FROM tokens WHERE id=${id} FOR UPDATE`.pipe(
+								Effect.flatMap(tokenStateRows),
+							);
+							const current = rows[0];
+							if (!current || current.revoked_at !== null || current.expires_at <= now) return false;
+							yield* sql`UPDATE tokens SET last_used_at=${now} WHERE id=${id}`;
+							return true;
+						}),
+					),
+			});
 		/** Use evidence is stamped the moment a grant authenticates, as for a bearer token. */
 		const authenticateGrant = (family: string, extension: string) =>
-			sql.withTransaction(
-				Effect.gen(function* () {
-					yield* lockBootWrite(sql);
-					if (!validFamily(family) || !validExtensionName(extension)) return yield* refuse("grant_invalid");
-					const now = yield* Clock.currentTimeMillis;
-					const rows =
-						yield* sql`SELECT t.id,t.family,t.agent,t.label,t.scopes,t.expires_at,t.revoked_at FROM tokens t JOIN enrollments e ON e.family=t.family
-		WHERE t.family=${family} AND t.kind='access' AND e.kind=${heldKindPrefix + extension} AND e.status='collected'`.pipe(
-							Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(tokenRow))),
-						);
-					const row = rows[0];
-					if (!row || rows.length !== 1 || row.revoked_at !== null) return yield* refuse("grant_invalid");
-					if (row.expires_at <= now) return yield* refuse("grant_expired");
-					yield* sql`UPDATE tokens SET last_used_at=${now} WHERE id=${row.id}`;
-					return {
-						id: row.family,
-						agent: row.agent,
-						kind: "agent",
-						label: row.label,
-						scopes: row.scopes,
-						expiresAt: row.expires_at,
-						held: extension,
-					} satisfies VerifiedIdentity;
-				}),
-			);
+			Effect.gen(function* () {
+				if (!validFamily(family) || !validExtensionName(extension)) return yield* refuse("grant_invalid");
+				const now = yield* Clock.currentTimeMillis;
+				const kind = heldKindPrefix + extension;
+				const rows = yield* sql`SELECT t.id,t.family,t.agent,t.label,t.scopes,t.expires_at,t.revoked_at,t.last_used_at
+						FROM tokens t JOIN enrollments e ON e.family=t.family
+						WHERE t.family=${family} AND t.kind='access' AND e.kind=${kind} AND e.status='collected'`.pipe(
+					Effect.flatMap(tokenAuthRows),
+				);
+				const found = rows[0];
+				if (!found || rows.length !== 1 || found.revoked_at !== null) return yield* refuse("grant_invalid");
+				if (found.expires_at <= now) return yield* refuse("grant_expired");
+				// Always stamp first use synchronously (constraint #15); avoid per-request fsync/WAL writes once already stamped recently.
+				if (
+					found.last_used_at === null ||
+					now - found.last_used_at >= tokenLastUsedIntervalMs ||
+					found.last_used_at > now
+				) {
+					if (!(yield* stampTokenUse(found.id, now))) return yield* refuse("grant_invalid");
+				}
+				return {
+					id: found.family,
+					agent: found.agent,
+					kind: "agent",
+					label: found.label,
+					scopes: found.scopes,
+					expiresAt: found.expires_at,
+					held: extension,
+				} satisfies VerifiedIdentity;
+			});
+		const maybeExpireReceipts = (now: number) =>
+			Effect.gen(function* () {
+				const scheduled = nextReceiptExpiry === undefined ? now : yield* Ref.get(nextReceiptExpiry);
+				if (scheduled === null || now < scheduled) return;
+				const nextAt = yield* sql.withTransaction(
+					Effect.gen(function* () {
+						yield* lockBootWrite(sql);
+						yield* expireRefreshReceipts(sql, now);
+						if (nextReceiptExpiry === undefined) return null;
+						const rows = yield* sql`SELECT MIN(expires_at) AS next_at FROM (
+							SELECT expires_at FROM refresh_receipts
+							UNION ALL
+							SELECT expires_at FROM refresh_idempotency
+						) r`.pipe(Effect.flatMap(nextExpiryRows));
+						return rows[0]?.next_at ?? null;
+					}),
+				);
+				if (nextReceiptExpiry !== undefined) {
+					yield* Ref.update(nextReceiptExpiry, (current) => {
+						if (current !== null && current !== scheduled) {
+							return nextAt === null ? current : Math.min(current, nextAt);
+						}
+						return nextAt;
+					});
+				}
+			});
 		const authenticateAccess = (token: string) =>
-			sql.withTransaction(
-				Effect.gen(function* () {
-					yield* lockBootWrite(sql);
-					if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return yield* refuse("token_invalid");
-					const digest = yield* hash(token),
-						now = yield* Clock.currentTimeMillis;
-					const rows =
-						yield* sql`SELECT id,family,agent,label,scopes,expires_at,revoked_at FROM tokens WHERE hash=${digest} AND kind='access'`.pipe(
-							Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(tokenRow))),
-						);
-					const row = rows[0];
-					if (!row || row.revoked_at !== null) return yield* refuse("token_invalid");
-					if (row.expires_at <= now) return yield* refuse("token_expired");
-					yield* sql`UPDATE tokens SET last_used_at=${now} WHERE id=${row.id}`;
-					yield* expireRefreshReceipts(sql, now);
-					return {
-						id: row.family,
-						agent: row.agent,
-						kind: "agent",
-						label: row.label,
-						scopes: row.scopes,
-						expiresAt: row.expires_at,
-					} satisfies VerifiedIdentity;
-				}),
-			);
+			Effect.gen(function* () {
+				if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return yield* refuse("token_invalid");
+				const digest = yield* hash(token),
+					now = yield* Clock.currentTimeMillis;
+				const rows =
+					yield* sql`SELECT id,family,agent,label,scopes,expires_at,revoked_at,last_used_at FROM tokens WHERE hash=${digest} AND kind='access'`.pipe(
+						Effect.flatMap(tokenAuthRows),
+					);
+				const found = rows[0];
+				if (!found || found.revoked_at !== null) return yield* refuse("token_invalid");
+				if (found.expires_at <= now) return yield* refuse("token_expired");
+				// Always stamp first use synchronously (constraint #15); avoid per-request fsync/WAL writes once already stamped recently.
+				if (
+					found.last_used_at === null ||
+					now - found.last_used_at >= tokenLastUsedIntervalMs ||
+					found.last_used_at > now
+				) {
+					if (!(yield* stampTokenUse(found.id, now))) return yield* refuse("token_invalid");
+				}
+				yield* maybeExpireReceipts(now);
+				return {
+					id: found.family,
+					agent: found.agent,
+					kind: "agent",
+					label: found.label,
+					scopes: found.scopes,
+					expiresAt: found.expires_at,
+				} satisfies VerifiedIdentity;
+			});
 		return {
 			createEnrollment,
 			createHeldEnrollment,

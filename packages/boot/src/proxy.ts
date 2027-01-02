@@ -122,15 +122,33 @@ const serviceWorkerRefused = () =>
 	);
 
 export const proxy = Effect.gen(function* () {
+	const request = yield* HttpServerRequest.HttpServerRequest;
+	const rawUrl = request.url;
+	if (
+		rawUrl === "/health" &&
+		request.headers[serviceWorkerHeader] === undefined &&
+		(request.method === "GET" || request.method === "HEAD")
+	) {
+		return HttpServerResponse.jsonUnsafe({ status: "ok", revision: yield* buildRevision });
+	}
 	const { child, authConfig, editing, requests, backups, restores, captures, phase, restart, storeIdentity } =
 		yield* BootHttp;
 	const ingress = yield* Ref.get((yield* BootHttp).ingress);
 	const auth = yield* Auth;
 	const events = yield* Events;
-	const request = yield* HttpServerRequest.HttpServerRequest;
 	const started = yield* Clock.monotonicTimeNanos;
-	const url = new URL(request.url, "http://localhost");
-	const path = url.pathname;
+	const qIndex = rawUrl.indexOf("?");
+	const rawPath = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+	const needsUrlParse =
+		!rawPath.startsWith("/") ||
+		rawPath.startsWith("//") ||
+		rawPath.includes("%") ||
+		rawPath.includes("\\") ||
+		rawPath.includes("..");
+	const parsedUrl = needsUrlParse ? new URL(rawUrl, "http://localhost") : null;
+	const path = parsedUrl ? parsedUrl.pathname : rawPath;
+	const search = parsedUrl ? parsedUrl.search : qIndex === -1 ? "" : rawUrl.slice(qIndex);
+	const url = { pathname: path, search };
 	const crypto = yield* Crypto.Crypto;
 	const requestId = Buffer.from(yield* crypto.randomBytes(16)).toString("hex");
 	// Polls and the child protocol must not manufacture events that wake themselves.
@@ -198,42 +216,58 @@ export const proxy = Effect.gen(function* () {
 					return expires(HttpServerResponse.setHeader(response, "cache-control", "no-store"));
 				}
 				if (identity) {
-					const edited = yield* editRoute(
-						{ ...editing, writable: (yield* Ref.get(phase))._tag === "Ready" },
-						auth,
-						identity,
-						restores,
-					);
-					if (edited) return expires(edited);
+					if (
+						path.startsWith("/_boot/") ||
+						path === "/api/lock" ||
+						path.startsWith("/api/lock/") ||
+						path === "/api/fs" ||
+						path.startsWith("/api/fs/") ||
+						path === "/api/reload" ||
+						path === "/api/revert"
+					) {
+						const edited = yield* editRoute(
+							{ ...editing, writable: (yield* Ref.get(phase))._tag === "Ready" },
+							auth,
+							identity,
+							restores,
+						);
+						if (edited) return expires(edited);
+					}
 				}
-				const eventResponse = yield* eventRoute(
-					events,
-					child.attempts,
-					identity,
-					child.channelGate,
-					child.traffic.route,
-					authenticate(auth, request).pipe(
-						Effect.map((current) => current.scopes.includes("read")),
-						Effect.orElseSucceed(() => false),
-					),
-				);
-				if (eventResponse) return expires(eventResponse);
+				if (path.startsWith("/_boot/")) {
+					const eventResponse = yield* eventRoute(
+						events,
+						child.attempts,
+						identity,
+						child.channelGate,
+						child.traffic.route,
+						authenticate(auth, request).pipe(
+							Effect.map((current) => current.scopes.includes("read")),
+							Effect.orElseSucceed(() => false),
+						),
+					);
+					if (eventResponse) return expires(eventResponse);
+				}
 				if (
-					["/_boot/status", "/_boot/generations", "/api/generations"].includes(path) &&
+					(path === "/_boot/status" || path === "/_boot/generations" || path === "/api/generations") &&
 					identity?.kind !== "human" &&
 					!identity?.scopes.includes("fs")
 				)
 					return yield* new AuthError({ code: "scope_required" });
 
-				const state = yield* Ref.get(child.status);
-				const safeState = {
-					...state,
-					error: state.error === null ? null : child.redact(state.error),
-					stderr: child.redact(state.stderr),
-				};
-				const generations = yield* Ref.get(child.generations);
-				const lastGood = generations.find((generation) => generation.good === 1)?.n ?? null;
+				const readDiagnostics = Effect.gen(function* () {
+					const state = yield* Ref.get(child.status);
+					const safeState = {
+						...state,
+						error: state.error === null ? null : child.redact(state.error),
+						stderr: child.redact(state.stderr),
+					};
+					const generations = yield* Ref.get(child.generations);
+					const lastGood = generations.find((generation) => generation.good === 1)?.n ?? null;
+					return { safeState, generations, lastGood };
+				});
 				if (path === "/_boot/status" && request.method === "GET") {
+					const { safeState, lastGood } = yield* readDiagnostics;
 					return expires(
 						HttpServerResponse.jsonUnsafe({
 							revision: yield* buildRevision,
@@ -257,6 +291,7 @@ export const proxy = Effect.gen(function* () {
 					);
 				}
 				if ((path === "/_boot/generations" || path === "/api/generations") && request.method === "GET") {
+					const { generations, lastGood } = yield* readDiagnostics;
 					return expires(
 						HttpServerResponse.jsonUnsafe({
 							items: generations.map((generation) => ({
@@ -287,31 +322,47 @@ export const proxy = Effect.gen(function* () {
 						),
 					);
 				}
-				const unavailable = () => {
-					const diagnostic = identity?.kind === "human" || identity?.scopes.includes("fs");
-					const undownloaded = diagnostic && safeState.error_code === "preparation_download_failed";
-					// Redaction can hide the details; the recorded code still decides the answer.
-					const download = undownloaded ? downloadFailure(safeState.stderr) : null;
-					return HttpServerResponse.jsonUnsafe(
-						{
-							error: undownloaded
-								? {
-										code: "preparation_download_failed",
-										message: `Chirp could not download its packages from ${download?.host ?? "its package registry"}${download ? ` (${download.reason})` : ""}.`,
-										hint: childErrorPolicy.preparation_download_failed.hint,
-										retriable: true,
-									}
-								: {
+				const unavailable = () =>
+					Effect.gen(function* () {
+						const diagnostic = identity?.kind === "human" || identity?.scopes.includes("fs");
+						if (!diagnostic) {
+							return HttpServerResponse.jsonUnsafe(
+								{
+									error: {
 										code: "app_unavailable",
 										message: "The server child is unavailable.",
 										hint: "GET /_boot/status and /_boot/generations for diagnostics. Open /_boot/recovery for human source undo. GET /_boot explains local recovery.",
 										retriable: true,
 									},
-							...(diagnostic ? { child: safeState, last_good: lastGood } : {}),
-						},
-						{ status: 503 },
-					);
-				};
+								},
+								{ status: 503 },
+							);
+						}
+						const { safeState, lastGood } = yield* readDiagnostics;
+						const undownloaded = safeState.error_code === "preparation_download_failed";
+						// Redaction can hide the details; the recorded code still decides the answer.
+						const download = undownloaded ? downloadFailure(safeState.stderr) : null;
+						return HttpServerResponse.jsonUnsafe(
+							{
+								error: undownloaded
+									? {
+											code: "preparation_download_failed",
+											message: `Chirp could not download its packages from ${download?.host ?? "its package registry"}${download ? ` (${download.reason})` : ""}.`,
+											hint: childErrorPolicy.preparation_download_failed.hint,
+											retriable: true,
+										}
+									: {
+											code: "app_unavailable",
+											message: "The server child is unavailable.",
+											hint: "GET /_boot/status and /_boot/generations for diagnostics. Open /_boot/recovery for human source undo. GET /_boot explains local recovery.",
+											retriable: true,
+										},
+								child: safeState,
+								last_good: lastGood,
+							},
+							{ status: 503 },
+						);
+					});
 				const admission = yield* grant
 					? admitGrant(child.traffic, request, identity, grantEpoch)
 					: managedIngress
@@ -319,7 +370,7 @@ export const proxy = Effect.gen(function* () {
 						: admitQueued(child.traffic, request, identity, authenticate(auth, request));
 				if (admission._tag === "Refused") return admission.response;
 				identity = admission.identity;
-				if (admission._tag === "Unavailable") return expires(unavailable());
+				if (admission._tag === "Unavailable") return expires(yield* unavailable());
 				const { destination } = admission;
 				if (observed) yield* observed.attribute(identity, destination.generation);
 				return yield* exchange({
@@ -332,7 +383,10 @@ export const proxy = Effect.gen(function* () {
 					applicationBearer,
 					requestId,
 					trace: observed?.trace,
-				}).pipe(Effect.orElseSucceed(unavailable), Effect.map(expires));
+				}).pipe(
+					Effect.catch(() => unavailable()),
+					Effect.map(expires),
+				);
 			}),
 		);
 	const routed = Effect.gen(function* () {
@@ -341,7 +395,8 @@ export const proxy = Effect.gen(function* () {
 			const publicResponse = yield* publicRoute;
 			if (publicResponse) return publicResponse;
 			const channel = yield* grantChannel(request, child);
-			if (channel === null || !grantPathAllowed(request.method, url)) return authErrorResponse("grant_forbidden");
+			if (channel === null || !grantPathAllowed(request.method, parsedUrl ?? new URL(rawUrl, "http://localhost")))
+				return authErrorResponse("grant_forbidden");
 			if ((yield* Ref.get(phase))._tag === "Stopping") return authErrorResponse("boot_unavailable", 503);
 			// The enclosing app request is itself admitted, so nothing past here may wait on a freeze or the operation
 			// gate: admission, page publication and reload each refuse with board_busy instead of queuing.
@@ -387,34 +442,48 @@ export const proxy = Effect.gen(function* () {
 			if (internal) return internal;
 		}
 		if ((yield* Ref.get(phase))._tag === "Stopping") return authErrorResponse("boot_unavailable", 503);
-		const recoveryResponse = yield* recoveryRoute(auth);
-		if (recoveryResponse) return recoveryResponse;
-		const settingsResponse = yield* settingsRoute(auth);
-		if (settingsResponse) return settingsResponse;
-		const restarted = yield* restartRoute(auth, restart);
-		if (restarted) return restarted;
-		const authResponse = yield* authRoute(auth, requestId);
-		if (authResponse) return authResponse;
-		const oidcResponse = yield* oidcRoute(auth, requestId);
-		if (oidcResponse) return oidcResponse;
-		const passkeyResponse = yield* passkeyManagementRoute(auth);
-		if (passkeyResponse) return passkeyResponse;
-		const passkeyCodeResponse = yield* passkeyCodeRoute(auth);
-		if (passkeyCodeResponse) return passkeyCodeResponse;
-		const enrollmentResponse = yield* enrollmentRoute(auth, authConfig, editing);
-		if (enrollmentResponse) return enrollmentResponse;
-		if ((yield* Ref.get(phase))._tag !== "Ready" && request.method === "POST" && path === "/_boot/db/backup")
-			return authErrorResponse("boot_unavailable", 503);
-		const backupResponse = yield* backupRoute(auth, backups, captures);
-		if (backupResponse) return backupResponse;
-		const restored = yield* databaseRestoreRoute(restores, auth);
-		if (restored) return restored;
-		const accountResponse = yield* accountRoute(auth);
-		if (accountResponse) return accountResponse;
-		const mintResponse = yield* tokenMintRoute(auth);
-		if (mintResponse) return mintResponse;
-		const tokenResponse = yield* tokenRoute(auth);
-		if (tokenResponse) return tokenResponse;
+		// Fast-path skip boot-only admin/auth routes on ordinary app traffic (/api/*, /p/*, /assets/*, /t/*, /mcp).
+		if (
+			path.startsWith("/_boot/") ||
+			path === "/auth" ||
+			path.startsWith("/auth/") ||
+			path === "/setup" ||
+			path.startsWith("/setup/") ||
+			path === "/approve" ||
+			path.startsWith("/approve/") ||
+			path === "/favicon.svg" ||
+			path === "/api/tokens" ||
+			path.startsWith("/api/tokens/")
+		) {
+			const recoveryResponse = yield* recoveryRoute(auth);
+			if (recoveryResponse) return recoveryResponse;
+			const settingsResponse = yield* settingsRoute(auth);
+			if (settingsResponse) return settingsResponse;
+			const restarted = yield* restartRoute(auth, restart);
+			if (restarted) return restarted;
+			const authResponse = yield* authRoute(auth, requestId);
+			if (authResponse) return authResponse;
+			const oidcResponse = yield* oidcRoute(auth, requestId);
+			if (oidcResponse) return oidcResponse;
+			const passkeyResponse = yield* passkeyManagementRoute(auth);
+			if (passkeyResponse) return passkeyResponse;
+			const passkeyCodeResponse = yield* passkeyCodeRoute(auth);
+			if (passkeyCodeResponse) return passkeyCodeResponse;
+			const enrollmentResponse = yield* enrollmentRoute(auth, authConfig, editing);
+			if (enrollmentResponse) return enrollmentResponse;
+			if ((yield* Ref.get(phase))._tag !== "Ready" && request.method === "POST" && path === "/_boot/db/backup")
+				return authErrorResponse("boot_unavailable", 503);
+			const backupResponse = yield* backupRoute(auth, backups, captures);
+			if (backupResponse) return backupResponse;
+			const restored = yield* databaseRestoreRoute(restores, auth);
+			if (restored) return restored;
+			const accountResponse = yield* accountRoute(auth);
+			if (accountResponse) return accountResponse;
+			const mintResponse = yield* tokenMintRoute(auth);
+			if (mintResponse) return mintResponse;
+			const tokenResponse = yield* tokenRoute(auth);
+			if (tokenResponse) return tokenResponse;
+		}
 		const explicitCredential = (request.headers.authorization !== undefined && !applicationBearer) || boardSession;
 		const isPublic = (request.method === "GET" || request.method === "HEAD") && publicPaths.includes(path);
 		const managedIngress =
@@ -433,18 +502,32 @@ export const publicRoute = Effect.gen(function* () {
 	// Shared with the init and identity-upgrade-pending handlers, so a previously installed worker is refused
 	// (and unregistered) even before the full proxy is installed.
 	if (request.headers[serviceWorkerHeader] !== undefined) return serviceWorkerRefused();
-	const path = new URL(request.url, "http://localhost").pathname;
-	// Reserve the child control namespace before any public or authenticated admission.
-	// A target such as //h/_kernel reads differently as sent and as routed, where h is a host; neither may name it.
-	const controlPaths = yield* Effect.try(() =>
-		[request.url.startsWith("/") ? new URL(`http://localhost${request.url}`).pathname : path, path].map(
-			(candidate) =>
-				new URL(`http://localhost${decodeURIComponent(candidate).replaceAll("\\", "/").replace(/\/+/g, "/")}`).pathname,
-		),
-	).pipe(Effect.orElseSucceed(() => null));
-	if (controlPaths === null) return HttpServerResponse.empty({ status: 400 });
-	if (controlPaths.some((candidate) => candidate === "/_kernel" || candidate.startsWith("/_kernel/")))
-		return HttpServerResponse.empty({ status: 403 });
+	const raw = request.url;
+	const qIndex = raw.indexOf("?");
+	const rawPath = qIndex === -1 ? raw : raw.slice(0, qIndex);
+	// Fast path for normal ASCII paths without escapes, backslashes, double slashes, or _kernel segments.
+	const needsFullControlCheck =
+		!rawPath.startsWith("/") ||
+		rawPath.startsWith("//") ||
+		rawPath.includes("%") ||
+		rawPath.includes("\\") ||
+		rawPath.includes("/_kernel") ||
+		rawPath.includes("..");
+	const path = needsFullControlCheck ? new URL(raw, "http://localhost").pathname : rawPath;
+	if (needsFullControlCheck) {
+		// Reserve the child control namespace before any public or authenticated admission.
+		// A target such as //h/_kernel reads differently as sent and as routed, where h is a host; neither may name it.
+		const controlPaths = yield* Effect.try(() =>
+			[raw.startsWith("/") ? new URL(`http://localhost${raw}`).pathname : path, path].map(
+				(candidate) =>
+					new URL(`http://localhost${decodeURIComponent(candidate).replaceAll("\\", "/").replace(/\/+/g, "/")}`)
+						.pathname,
+			),
+		).pipe(Effect.orElseSucceed(() => null));
+		if (controlPaths === null) return HttpServerResponse.empty({ status: 400 });
+		if (controlPaths.some((candidate) => candidate === "/_kernel" || candidate.startsWith("/_kernel/")))
+			return HttpServerResponse.empty({ status: 403 });
+	}
 	if (path === "/health" && (request.method === "GET" || request.method === "HEAD")) {
 		return HttpServerResponse.jsonUnsafe({ status: "ok", revision: yield* buildRevision });
 	}

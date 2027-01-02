@@ -54,10 +54,12 @@ export const copySource = Effect.fn("copySource")(function* (sourceDirectory: st
 			yield* fs.chmod(to, (info.mode & 0o111) !== 0 ? 0o750 : 0o640);
 		} else if (info.type === "Directory") {
 			yield* fs.makeDirectory(to, { mode: 0o750 });
-			for (const name of (yield* fs.readDirectory(from)).sort()) {
+			const entries = (yield* fs.readDirectory(from)).sort().filter((name) => {
 				const child = path.join(relative, name);
-				if (name === "node_modules" || name === ".vite" || child === path.join("ui", "dist")) continue;
-				yield* copyTree(child, path.join(to, name));
+				return name !== "node_modules" && name !== ".vite" && child !== path.join("ui", "dist");
+			});
+			for (const name of entries) {
+				yield* copyTree(path.join(relative, name), path.join(to, name));
 			}
 		} else {
 			return yield* new SnapshotRejected({

@@ -2,7 +2,7 @@ import { hoistErrorSchemas } from "./api-responses.ts";
 import { applySecurity, type RouteScope } from "./api-security.ts";
 import { liveDiscovery } from "./discovery.ts";
 import { extGroup } from "@comms/protocol/extensions";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Ref } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/unstable/http";
 import { HttpApi, HttpApiBuilder, OpenApi } from "effect/unstable/httpapi";
 import { sqlGroup, sqlHandlers } from "./sql-http.ts";
@@ -39,6 +39,7 @@ export const routes = (extensions: Extensions["Service"]) => {
 		},
 	};
 	hoistErrorSchemas(specification);
+	const cachedDiscovery = Ref.makeUnsafe<Uint8Array | null>(null);
 	return Layer.mergeAll(
 		HttpApiBuilder.layer(SystemApi).pipe(
 			Layer.provide(
@@ -62,7 +63,14 @@ export const routes = (extensions: Extensions["Service"]) => {
 			"/api",
 			Effect.gen(function* () {
 				yield* identity("read");
-				return HttpServerResponse.jsonUnsafe(yield* liveDiscovery(specification), {
+				let body = yield* Ref.get(cachedDiscovery);
+				if (body === null) {
+					const merged = yield* liveDiscovery(specification);
+					body = new TextEncoder().encode(JSON.stringify(merged));
+					yield* Ref.set(cachedDiscovery, body);
+				}
+				return HttpServerResponse.uint8Array(body, {
+					contentType: "application/json",
 					headers: { "cache-control": "no-store", vary: "Authorization, Cookie" },
 				});
 			}).pipe(failure),

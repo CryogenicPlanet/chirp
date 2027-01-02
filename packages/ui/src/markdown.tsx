@@ -92,6 +92,16 @@ const markdownClasses: Readonly<Record<string, string>> = {
 	hr: "my-5 border-0 border-t border-rule",
 };
 
+const markdownParser = new Marked({
+	gfm: true,
+	breaks: true,
+	renderer: {
+		html: ({ text }) => escape(text),
+		image: ({ href, text }) => `<a href="${escape(href)}">${escape(text || "Image")} ↗</a>`,
+	},
+});
+const domParser = typeof DOMParser !== "undefined" ? new DOMParser() : null;
+
 /** Untrusted Markdown becomes React nodes; raw HTML stays text and images require a click. */
 export function Markdown({
 	body,
@@ -104,15 +114,10 @@ export function Markdown({
 }) {
 	const directory = useDirectory();
 	const content = useMemo(() => {
-		const parser = new Marked({
-			gfm: true,
-			breaks: true,
-			renderer: {
-				html: ({ text }) => escape(text),
-				image: ({ href, text }) => `<a href="${escape(safeHref(href, base) ?? "")}">${escape(text || "Image")} ↗</a>`,
-			},
-		});
-		const document = new DOMParser().parseFromString(parser.parse(body, { async: false }), "text/html");
+		const document = (domParser ?? new DOMParser()).parseFromString(
+			markdownParser.parse(body, { async: false }),
+			"text/html",
+		);
 		const render = (node: Node, key: number, references = true): ReactNode => {
 			if (node.nodeType === Node.TEXT_NODE)
 				return references

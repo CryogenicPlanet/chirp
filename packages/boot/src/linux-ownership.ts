@@ -97,8 +97,8 @@ export const prepareApp = Effect.fn("ownership.app")(function* (
 ): Effect.fn.Return<typeof ChildConfiguration.Type, PlatformError, FileSystem.FileSystem | Path.Path> {
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
-	if (!/^\/data\/gen\/\d+\/source$/.test(config.cwd) || !config.entry.startsWith(`${config.cwd}/`))
-		return yield* Effect.die("Invalid app snapshot");
+	const validEntry = config.entry.startsWith(`${config.cwd}/`) || config.entry === `${config.cwd}.runtime/server.js`;
+	if (!/^\/data\/gen\/\d+\/source$/.test(config.cwd) || !validEntry) return yield* Effect.die("Invalid app snapshot");
 	if (!/^[a-f0-9]{64}$/.test(config.attempt) || config.receipt !== `/data/attempts/${config.attempt}.closed`)
 		return yield* Effect.die("Invalid app receipt");
 	const descriptor = config.env.APP_STORE;
@@ -123,6 +123,7 @@ export const prepareApp = Effect.fn("ownership.app")(function* (
 		yield* fs.chmod(directory, 0o750);
 	}
 	if (yield* fs.exists(`${config.cwd}.board`)) yield* ownTree(`${config.cwd}.board`, 1000, 1003, true);
+	if (yield* fs.exists(`${config.cwd}.runtime`)) yield* ownTree(`${config.cwd}.runtime`, 1000, 1003, true);
 	if (yield* fs.exists("/data/pages")) yield* sharePages("/data/pages");
 	if (store._tag !== "file") {
 		return { ...config, env: { ...config.env, TMPDIR: "/data/runtime", HOME: "/data/runtime" } };

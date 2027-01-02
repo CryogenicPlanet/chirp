@@ -38,6 +38,7 @@
 	},
 	"comms": {
 		"board_directory": "environment-v1",
+		"runtime_bundle": "splitting-v1",
 		"storage_engines": [
 			"sqlite",
 			"pg",

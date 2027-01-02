@@ -12,7 +12,13 @@ export interface Idempotency<A> {
 	readonly scope?: "operational";
 }
 export const idempotencyReplayWindow = 30 * 24 * 60 * 60 * 1000;
-const Stored = Schema.Struct({ kind: Schema.String, input_hash: Schema.String, outcome: Schema.String });
+const Stored = Schema.Struct({
+	receipt_key: Schema.String,
+	kind: Schema.String,
+	input_hash: Schema.String,
+	outcome: Schema.String,
+});
+const StoredRows = Schema.decodeUnknownEffect(Schema.Array(Stored));
 export const idempotencyInputHash = (crypto: Crypto.Crypto, input: string) =>
 	crypto
 		.digest("SHA-256", new TextEncoder().encode(input))
@@ -42,28 +48,34 @@ const familyFor = (kind: string) => {
 /** Caller holds the SQL writer transaction, beginning with its epoch gate. */
 export const lookupIdempotency = <A>(sql: SqlClient, crypto: Crypto.Crypto, receipt: Idempotency<A>) =>
 	Effect.gen(function* () {
-		const read = (key: string) =>
-			sql`SELECT kind,input_hash,outcome FROM idempotency WHERE instance=${receipt.instance} AND ${sql("key")}=${key}`.pipe(
-				Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Stored))),
-				Effect.map((rows) => rows[0]),
+		const primaryKey = idempotencyKey(receipt);
+		const candidates =
+			receipt.scope === "operational"
+				? [primaryKey]
+				: [primaryKey, ...families.map((item) => JSON.stringify(["legacy", item, receipt.key]))];
+		const rows =
+			yield* sql`SELECT ${sql("key")} AS receipt_key,kind,input_hash,outcome FROM idempotency WHERE instance=${receipt.instance} AND ${sql("key")} IN ${sql.in(candidates)}`.pipe(
+				Effect.flatMap(StoredRows),
 			);
+		if (rows.length === 0) return Option.none<A>();
+		const byKey = new Map(rows.map((row) => [row.receipt_key, row]));
 		const decode = (row: typeof Stored.Type) =>
 			Effect.gen(function* () {
 				if (row.kind !== receipt.kind || row.input_hash !== (yield* idempotencyInputHash(crypto, receipt.input)))
 					return yield* new KernelError({ code: "idempotency_conflict" });
 				return Option.some(yield* Schema.decodeEffect(receipt.outcome)(row.outcome));
 			});
-		const current = yield* read(idempotencyKey(receipt));
+		const current = byKey.get(primaryKey);
 		if (current) return yield* decode(current);
 		if (receipt.scope === "operational") return Option.none<A>();
 		const family = familyFor(receipt.kind);
 		if (family) {
-			const previous = yield* read(JSON.stringify(["legacy", family, receipt.key]));
+			const previous = byKey.get(JSON.stringify(["legacy", family, receipt.key]));
 			if (previous) return yield* decode(previous);
 		}
 		// Historical families could legally share a key. Keep their outcomes, but never add another use.
 		for (const other of families) {
-			if (other !== family && (yield* read(JSON.stringify(["legacy", other, receipt.key]))))
+			if (other !== family && byKey.has(JSON.stringify(["legacy", other, receipt.key])))
 				return yield* new KernelError({ code: "idempotency_conflict" });
 		}
 		return Option.none<A>();

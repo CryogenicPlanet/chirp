@@ -1,6 +1,19 @@
 import { redactHex } from "./auth-primitives.ts";
 import { PreparationConfiguration } from "./keeper-configuration.ts";
-import { Config, Context, Effect, Fiber, Layer, Path, type PlatformError, Ref, Schedule, Schema, Stream } from "effect";
+import {
+	Config,
+	Context,
+	Effect,
+	Fiber,
+	FileSystem,
+	Layer,
+	Path,
+	type PlatformError,
+	Ref,
+	Schedule,
+	Schema,
+	Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { ChildError } from "./child-process.ts";
 
@@ -29,6 +42,10 @@ export class PreparationProcess extends Context.Service<
 			workspace: string,
 			output: string,
 		) => Effect.Effect<void, ChildError | PlatformError.PlatformError>;
+		readonly runtime: (
+			workspace: string,
+			output: string,
+		) => Effect.Effect<void, ChildError | PlatformError.PlatformError>;
 	}
 >()("comms/boot/PreparationProcess") {}
 
@@ -37,10 +54,14 @@ export const layer = Layer.effect(
 	Effect.gen(function* () {
 		const isolated = yield* Config.Boolean("COMMS_ISOLATED").pipe(Config.withDefault(false));
 		const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+		const fs = yield* FileSystem.FileSystem;
 		const path = yield* Path.Path;
 		const extension = import.meta.url.endsWith(".ts") ? "ts" : "js";
-		const entry = yield* path.fromFileUrl(new URL(`./preparation-keeper.${extension}`, import.meta.url));
-		const run = (operation: "install" | "build", workspace: string, output: string) =>
+		const siblingEntry = yield* path.fromFileUrl(new URL(`./preparation-keeper.${extension}`, import.meta.url));
+		const entry = (yield* fs.exists(siblingEntry))
+			? siblingEntry
+			: yield* path.fromFileUrl(new URL(`../../boot/dist/preparation-keeper.js`, import.meta.url));
+		const run = (operation: "install" | "build" | "runtime", workspace: string, output: string) =>
 			Effect.gen(function* () {
 				const stderr = yield* Ref.make("");
 				return yield* Effect.scoped(
@@ -123,6 +144,7 @@ export const layer = Layer.effect(
 					}),
 				),
 			build: (workspace, output) => run("build", workspace, output),
+			runtime: (workspace, output) => run("runtime", workspace, output),
 		});
 	}),
 );

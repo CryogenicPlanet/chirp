@@ -91,7 +91,9 @@ const handlerFailure = (error: unknown, id: RpcId) => {
 	);
 };
 const named = (value: unknown) => (typeof value === "string" ? value.slice(0, 128) : undefined);
-type Seen = { -readonly [K in "client" | "method" | "protocol" | "tool" | "event"]?: string | undefined };
+type Seen = { -readonly [K in "client" | "method" | "protocol" | "tool" | "event"]?: string | undefined } & {
+	error?: number | null;
+};
 const keptRequests = 100;
 const unauthorized = (origin: string) =>
 	Response.json(
@@ -143,11 +145,6 @@ export default (api: Api) =>
 					: Cause.hasInterruptsOnly(exit.cause)
 						? "cancelled"
 						: "failed";
-				const body =
-					response === undefined
-						? Option.none()
-						: yield* Effect.tryPromise((): Promise<unknown> => response.clone().json()).pipe(Effect.option);
-				const code = field(field(Option.getOrUndefined(body), "error"), "code");
 				const entry: RequestRecord = {
 					at: yield* Clock.currentTimeMillis,
 					client: seen.client ?? null,
@@ -158,7 +155,7 @@ export default (api: Api) =>
 					event: seen.event ?? null,
 					status: Exit.isFailure(exit) ? (outcome === "failed" ? 500 : null) : (response?.status ?? null),
 					outcome,
-					error: typeof code === "number" ? code : null,
+					error: seen.error ?? null,
 				};
 				yield* Ref.update(recent, (items) => [...items.slice(1 - keptRequests), entry]);
 			});
@@ -180,6 +177,10 @@ export default (api: Api) =>
 			handler: (request, ctx) => {
 				const seen: Seen = {};
 				const answer: { id: RpcId } = { id: null };
+				const failRpc = (id: RpcId, code: number, message: string, data?: unknown, status = 200) => {
+					seen.error = code;
+					return rpcError(id, code, message, data, status);
+				};
 				return Effect.gen(function* () {
 					if (
 						request.headers.origin !== undefined &&
@@ -217,7 +218,7 @@ export default (api: Api) =>
 						Effect.timeout("5 seconds"),
 						Effect.result,
 					);
-					if (parsed._tag === "Failure") return rpcError(null, -32700, "Parse error", undefined, 400);
+					if (parsed._tag === "Failure") return failRpc(null, -32700, "Parse error", undefined, 400);
 					const message = parsed.success;
 					seen.method = message.method;
 					// Recorded before notifications return, so their protocol shows in the request log too.
@@ -263,7 +264,7 @@ export default (api: Api) =>
 							capabilities === null ||
 							Array.isArray(capabilities)
 						)
-							return rpcError(
+							return failRpc(
 								id,
 								-32602,
 								"Invalid params: _meta needs io.modelcontextprotocol/protocolVersion and clientCapabilities",
@@ -278,9 +279,9 @@ export default (api: Api) =>
 							(method !== undefined && method !== message.method) ||
 							(name !== undefined && message.method === "tools/call" && name !== field(message.params, "name"))
 						)
-							return rpcError(id, -32020, "HeaderMismatch", undefined, 400);
+							return failRpc(id, -32020, "HeaderMismatch", undefined, 400);
 						if (requested !== modernVersion)
-							return rpcError(
+							return failRpc(
 								id,
 								-32022,
 								"Unsupported protocol version",
@@ -300,7 +301,7 @@ export default (api: Api) =>
 						if (message.method === "tools/list") return complete({ tools, ttlMs: 3600000, cacheScope: "public" });
 						if (message.method === "tools/call") {
 							const result = yield* runTool(message.params, modernVersion, true);
-							return result ? complete(result) : rpcError(id, -32602, "Invalid tool call parameters", undefined, 400);
+							return result ? complete(result) : failRpc(id, -32602, "Invalid tool call parameters", undefined, 400);
 						}
 						if (message.method === "events/list") return complete(events.list);
 						if (message.method === "events/subscribe" || message.method === "events/unsubscribe") {
@@ -310,10 +311,10 @@ export default (api: Api) =>
 								message.params,
 							);
 							return "error" in outcome
-								? rpcError(id, outcome.error.code, outcome.error.message, outcome.error.data)
+								? failRpc(id, outcome.error.code, outcome.error.message, outcome.error.data)
 								: complete(outcome.result);
 						}
-						return rpcError(id, -32601, `Method not found: ${message.method}`, undefined, 404);
+						return failRpc(id, -32601, `Method not found: ${message.method}`, undefined, 404);
 					}
 					if (message.method === "initialize") {
 						const version =
@@ -329,7 +330,7 @@ export default (api: Api) =>
 						});
 					}
 					if (headerVersion !== undefined && !supportedVersions.includes(headerVersion))
-						return rpcError(
+						return failRpc(
 							id,
 							-32600,
 							"Unsupported MCP protocol version",
@@ -347,12 +348,15 @@ export default (api: Api) =>
 							`initialize ${headerVersion ?? "(no version header)"}`,
 							false,
 						);
-						return result ? rpc(id, result) : rpcError(id, -32602, "Invalid tool call parameters");
+						return result ? rpc(id, result) : failRpc(id, -32602, "Invalid tool call parameters");
 					}
-					return rpcError(id, -32601, `Method not found: ${message.method}`);
+					return failRpc(id, -32601, `Method not found: ${message.method}`);
 				}).pipe(
 					// Typed failures are answered here; defects still reach the kernel, which counts them against the extension.
-					Effect.catch((error) => Effect.succeed(handlerFailure(error, answer.id))),
+					Effect.catch((error) => {
+						seen.error = -32603;
+						return Effect.succeed(handlerFailure(error, answer.id));
+					}),
 					Effect.onExit((exit) => record(seen, request, exit).pipe(Effect.ignore)),
 				);
 			},

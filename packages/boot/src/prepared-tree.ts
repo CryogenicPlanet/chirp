@@ -18,6 +18,7 @@ export const copyPreparedTree = Effect.fn("copyPreparedTree")(function* (from: s
 		return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 	};
 	let copiedBytes = 0;
+	const filesToCopy: Array<{ readonly source: string; readonly target: string; readonly mode: number }> = [];
 	const workspaces: { readonly source: string; readonly target: string }[] = [];
 	const workspaceFiles: { readonly source: string; readonly target: string }[] = [];
 	const copy = Effect.fn("copyPreparedTree.entry")(function* (
@@ -49,17 +50,23 @@ export const copyPreparedTree = Effect.fn("copyPreparedTree")(function* (from: s
 			if (ancestors.includes(source))
 				return yield* new SnapshotRejected({ path: source, reason: "Prepared workspace link is cyclic" });
 			yield* fs.makeDirectory(target, { mode: 0o750 });
-			for (const name of (yield* fs.readDirectory(source)).sort())
-				yield* copy(path.join(source, name), path.join(target, name), [...ancestors, source]);
+			const nextAncestors = [...ancestors, source];
+			for (const name of (yield* fs.readDirectory(source)).sort()) {
+				yield* copy(path.join(source, name), path.join(target, name), nextAncestors);
+			}
 		} else if (info.type === "File") {
 			copiedBytes += Number(info.size);
 			yield* headroom.reserve(volume, copiedBytes);
-			yield* fs.copyFile(source, target);
-			yield* fs.chmod(target, info.mode & 0o111 ? 0o750 : 0o640);
+			filesToCopy.push({ source, target, mode: info.mode & 0o111 ? 0o750 : 0o640 });
 		} else
 			return yield* new SnapshotRejected({ path: source, reason: "Prepared artifact must be a file or directory" });
 	});
 	yield* copy(root, to, []);
+	yield* Effect.forEach(
+		filesToCopy,
+		(file) => fs.copyFile(file.source, file.target).pipe(Effect.andThen(fs.chmod(file.target, file.mode))),
+		{ concurrency: 32, discard: true },
+	);
 	for (const file of workspaceFiles) {
 		const workspace = workspaces.find((entry) => inside(entry.source, file.source));
 		if (workspace === undefined)
@@ -83,9 +90,24 @@ export const syncPreparedTree = Effect.fn("syncPreparedTree")(function* (
 ): Effect.fn.Return<void, PlatformError, FileSystem.FileSystem | Path.Path> {
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
-	if ((yield* fs.readLink(root).pipe(Effect.result))._tag === "Success") return;
-	if ((yield* fs.stat(root)).type === "Directory") {
-		for (const name of yield* fs.readDirectory(root)) yield* syncPreparedTree(path.join(root, name));
-	}
-	yield* Effect.scoped(fs.open(root).pipe(Effect.flatMap((file) => file.sync)));
+	// Collect files and directories without spawning one fiber per file, then fsync files in parallel
+	// before syncing directories bottom-up so every child is durable before its parent entry.
+	const files: string[] = [];
+	const directories: string[] = [];
+	const walk = (entry: string): Effect.Effect<void, PlatformError> =>
+		Effect.gen(function* () {
+			if ((yield* fs.readLink(entry).pipe(Effect.result))._tag === "Success") return;
+			const info = yield* fs.stat(entry);
+			if (info.type === "Directory") {
+				for (const name of yield* fs.readDirectory(entry)) yield* walk(path.join(entry, name));
+				directories.push(entry);
+			} else {
+				files.push(entry);
+			}
+		});
+	yield* walk(root);
+	const syncOne = (entry: string) => Effect.scoped(fs.open(entry).pipe(Effect.flatMap((file) => file.sync)));
+	yield* Effect.forEach(files, syncOne, { concurrency: 32, discard: true });
+	// Directories are already in post-order (children before parent); sync sequentially so parent follows children.
+	for (const directory of directories) yield* syncOne(directory);
 });

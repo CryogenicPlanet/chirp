@@ -72,31 +72,34 @@ export const mountApi = <Id extends string, Groups extends HttpApiGroup.Constrai
 				// HttpRouter registers a terminal wildcard at its base path as well.
 				// The extension ownership matcher and discovery must expose both routes.
 				const paths: ReadonlyArray<`/${string}`> = route.endsWith("/*") ? [route, `/${route.slice(1, -2)}`] : [route];
-				return paths.map((path) => ({
-					method,
-					path,
-					description: details.description ?? "",
-					scope: method === "GET" || method === "HEAD" ? ("read" as const) : ("write" as const),
-					handler: () =>
-						(details.requestBody && method !== "GET" && method !== "HEAD"
+				return paths.map((path) => {
+					const nativeHandler = () =>
+						details.requestBody && method !== "GET" && method !== "HEAD"
 							? boundedRequest(131072).pipe(
 									Effect.flatMap((request) =>
 										dispatch.pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request)),
 									),
 								)
-							: dispatch
-						).pipe(Effect.map(HttpServerResponse.toWeb)),
-					operation:
-						path === route
-							? details
-							: {
-									...details,
-									operationId: `${details.operationId}.root`,
-									parameters: details.parameters.filter(
-										(parameter) => parameter.in !== "path" || parameter.name !== "*",
-									),
-								},
-				}));
+							: dispatch;
+					return {
+						method,
+						path,
+						description: details.description ?? "",
+						scope: method === "GET" || method === "HEAD" ? ("read" as const) : ("write" as const),
+						handler: () => nativeHandler().pipe(Effect.map(HttpServerResponse.toWeb)),
+						nativeHandler,
+						operation:
+							path === route
+								? details
+								: {
+										...details,
+										operationId: `${details.operationId}.root`,
+										parameters: details.parameters.filter(
+											(parameter) => parameter.in !== "path" || parameter.name !== "*",
+										),
+									},
+					};
+				});
 			}),
 		);
 		return { routes, document };

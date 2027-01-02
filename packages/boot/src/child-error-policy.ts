@@ -64,6 +64,8 @@ export const childErrorPolicy = {
 	preparation_group_probe_failed: recovery,
 	preparation_install_failed: source,
 	preparation_install_timeout: source,
+	preparation_runtime_failed: source,
+	preparation_runtime_timeout: source,
 	restore_backup_changed: recovery,
 	restore_backup_invalid: recovery,
 	backup_engine_mismatch: {

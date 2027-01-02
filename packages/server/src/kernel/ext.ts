@@ -42,6 +42,11 @@ type Registration = RouteOptions & {
 	readonly method: HttpMethod;
 	readonly path: `/${string}`;
 	readonly operation?: OpenApi.OpenAPISpecOperation;
+	readonly nativeHandler?: () => Effect.Effect<
+		HttpServerResponse.HttpServerResponse,
+		unknown,
+		HttpServerRequest.HttpServerRequest | HttpServerRequest.ParsedSearchParams | HttpRouter.RouteContext | Scope.Scope
+	>;
 };
 const defectLimit = 3;
 const defectWindowMs = 60_000;
@@ -590,27 +595,30 @@ const make = (directory: string, capabilities: CapabilityFactory, onWork: Effect
 						query: matched.searchParams,
 					};
 
-					return yield* work(
-						() =>
-							route.access === "application-managed"
-								? route.handler(exposed, {
-										...context,
-										identity: who,
-										extension: route.extension,
-										authority: { actor: "system", instance: `extension:${route.extension}`, request: "" },
-									})
-								: who
-									? route.handler(exposed, { ...context, ...who })
-									: denied(),
-						true,
-					).pipe(
+					const invoked =
+						route.nativeHandler !== undefined
+							? work(() => (who ? route.nativeHandler!() : denied()), true)
+							: work(
+									() =>
+										route.access === "application-managed"
+											? route.handler(exposed, {
+													...context,
+													identity: who,
+													extension: route.extension,
+													authority: { actor: "system", instance: `extension:${route.extension}`, request: "" },
+												})
+											: who
+												? route.handler(exposed, { ...context, ...who })
+												: denied(),
+									true,
+								).pipe(Effect.map(HttpServerResponse.fromWeb));
+					return yield* invoked.pipe(
 						Effect.provideService(HttpServerRequest.HttpServerRequest, exposed),
 						Effect.provideService(HttpServerRequest.ParsedSearchParams, matched.searchParams),
 						Effect.provideService(HttpRouter.RouteContext, {
 							params: matched.params,
 							route: HttpRouter.route(route.method, route.path, HttpServerResponse.empty()),
 						}),
-						Effect.map(HttpServerResponse.fromWeb),
 						Effect.map(HttpServerResponse.removeHeader(ingressChallengeHeader)),
 						Effect.catchCause((cause) =>
 							Effect.gen(function* () {

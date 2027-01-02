@@ -9,7 +9,7 @@
 	"scripts": {
 		"check": "tsc --noEmit",
 		"test": "vitest run --root ../.. packages/boot/test",
-		"build": "bun build src/index.ts src/setup-code.ts src/child-keeper.ts src/preparation-keeper.ts src/deployment-layout.ts src/sqlite-copy-worker.ts src/sqlite-copy-keeper.ts --target=bun --packages=external --outdir=dist"
+		"build": "bun build src/index.ts --target=bun --packages=external --outdir=dist && bun build src/setup-code.ts --target=bun --minify --outfile=dist/setup-code.js && bun build src/child-keeper.ts --target=bun --minify --outfile=dist/child-keeper.js && bun build src/preparation-keeper.ts --target=bun --minify --outfile=dist/preparation-keeper.js && bun build src/runtime-bundler.ts --target=bun --minify --outfile=dist/runtime-bundler.js && bun build src/deployment-layout.ts --target=bun --minify --outfile=dist/deployment-layout.js && bun build src/sqlite-copy-worker.ts --target=bun --minify --outfile=dist/sqlite-copy-worker.js && bun build src/sqlite-copy-keeper.ts --target=bun --minify --outfile=dist/sqlite-copy-keeper.js && sh -c 'BLOOD=$(command -v blood || ([ -x \"$HOME/.blood/bin/blood\" ] && echo \"$HOME/.blood/bin/blood\") || true); if [ -n \"$BLOOD\" ]; then (cd keeper && \"$BLOOD\" build main --release --opt z -o ../dist/child-keeper); fi'"
 	},
 	"dependencies": {
 		"@comms/protocol": "workspace:*",

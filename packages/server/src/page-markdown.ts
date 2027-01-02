@@ -95,43 +95,49 @@ const decodeEntities = (text: string) =>
 		return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
 	});
 
-/** Each Pages instance owns its parser and highlighter; never change package defaults. */
+/** Each Pages instance owns its parser and highlighter; constructed lazily on first render so idle boards skip grammar setup. */
 export const pageMarkdown = () => {
-	const highlighter = highlight.newInstance();
-	for (const [name, language] of Object.entries({ javascript, typescript, json, bash, python, xml, css, sql, yaml }))
-		highlighter.registerLanguage(name, language);
-	// Heading ids used on the page being rendered. Owned by this Pages instance and cleared before each synchronous
-	// parse, so pages never share it.
-	const used = new Set<string>();
-	const parser = new Marked({
-		gfm: true,
-		breaks: false,
-		renderer: {
-			// GitHub-style slugs from the visible text, so a page's `#section` links land in the browser. A repeat gets
-			// the first free -1, -2 suffix, as on GitHub.
-			heading({ tokens, depth }) {
-				// The text renderer passes inline HTML through; drop its tags (escaped text has no `<`) and keep their text.
-				const base = decodeEntities(this.parser.parseInline(tokens, this.parser.textRenderer).replace(/<[^>]*>/g, ""))
-					.toLowerCase()
-					.replace(/[^\p{L}\p{N}\s_-]/gu, "")
-					.trim()
-					.replace(/\s/g, "-");
-				let id = base;
-				for (let n = 1; base && used.has(id); n++) id = `${base}-${n}`;
-				used.add(id);
-				return `<h${depth}${id ? ` id="${escapeHtml(id)}"` : ""}>${this.parser.parseInline(tokens)}</h${depth}>\n`;
+	let initialized: { readonly parser: Marked; readonly used: Set<string> } | null = null;
+	const ensure = () => {
+		if (initialized !== null) return initialized;
+		const highlighter = highlight.newInstance();
+		for (const [name, language] of Object.entries({ javascript, typescript, json, bash, python, xml, css, sql, yaml }))
+			highlighter.registerLanguage(name, language);
+		// Heading ids used on the page being rendered. Owned by this Pages instance and cleared before each synchronous
+		// parse, so pages never share it.
+		const used = new Set<string>();
+		const parser = new Marked({
+			gfm: true,
+			breaks: false,
+			renderer: {
+				// GitHub-style slugs from the visible text, so a page's `#section` links land in the browser. A repeat gets
+				// the first free -1, -2 suffix, as on GitHub.
+				heading({ tokens, depth }) {
+					// The text renderer passes inline HTML through; drop its tags (escaped text has no `<`) and keep their text.
+					const base = decodeEntities(this.parser.parseInline(tokens, this.parser.textRenderer).replace(/<[^>]*>/g, ""))
+						.toLowerCase()
+						.replace(/[^\p{L}\p{N}\s_-]/gu, "")
+						.trim()
+						.replace(/\s/g, "-");
+					let id = base;
+					for (let n = 1; base && used.has(id); n++) id = `${base}-${n}`;
+					used.add(id);
+					return `<h${depth}${id ? ` id="${escapeHtml(id)}"` : ""}>${this.parser.parseInline(tokens)}</h${depth}>\n`;
+				},
+				code({ text, lang }) {
+					const language = lang?.split(/\s+/)[0] ?? "";
+					if (language === "mermaid") return `<pre class="mermaid">${escapeHtml(text)}</pre>`;
+					const rendered =
+						language && highlighter.getLanguage(language)
+							? highlighter.highlight(text, { language }).value
+							: escapeHtml(text);
+					return `<pre><code class="hljs${language ? ` language-${escapeHtml(language)}` : ""}">${rendered}</code></pre>`;
+				},
 			},
-			code({ text, lang }) {
-				const language = lang?.split(/\s+/)[0] ?? "";
-				if (language === "mermaid") return `<pre class="mermaid">${escapeHtml(text)}</pre>`;
-				const rendered =
-					language && highlighter.getLanguage(language)
-						? highlighter.highlight(text, { language }).value
-						: escapeHtml(text);
-				return `<pre><code class="hljs${language ? ` language-${escapeHtml(language)}` : ""}">${rendered}</code></pre>`;
-			},
-		},
-	});
+		});
+		initialized = { parser, used };
+		return initialized;
+	};
 	return (
 		text: string,
 		name: string,
@@ -141,6 +147,7 @@ export const pageMarkdown = () => {
 			chrome?: { readonly search: string; readonly scripts: string };
 		} = {},
 	) => {
+		const { parser, used } = ensure();
 		const matched = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
 		const frontmatter = matched?.[1] ?? "";
 		used.clear();

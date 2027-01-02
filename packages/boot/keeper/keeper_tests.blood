@@ -1,0 +1,84 @@
+test "parse_config decodes valid config and env map" {
+    let raw = r#"{"entry":"/app/server.ts","cwd":"/app","receipt":"/tmp/a.closed","attempt":"a1","env":{"PORT":"3000","APP_STORE":"file:/data/store/comms.db"}}"#
+    let cfg = parse_config(raw)?
+    assert(cfg.entry == "/app/server.ts")
+    assert(cfg.cwd == "/app")
+    assert(cfg.receipt == "/tmp/a.closed")
+    assert(cfg.attempt == "a1")
+    assert((env_get(cfg.env.view_of(), "PORT") ?? "") == "3000")
+    assert((env_get(cfg.env.view_of(), "APP_STORE") ?? "") == "file:/data/store/comms.db")
+}
+
+test "parse_config rejects empty fields and non-string env values" {
+    let r1 = try parse_config(r#"{"entry":"","cwd":"/app","receipt":"/tmp/a","attempt":"1","env":{}}"#)
+    assert(r1.is_err())
+    let r2 = try parse_config(r#"{"entry":"/a","cwd":"/app","receipt":"/tmp/a","attempt":"1","env":{"PORT":3000}}"#)
+    assert(r2.is_err())
+}
+
+test "hex64 and gen source cwd validation" {
+    assert(is_hex64("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
+    assert(!is_hex64("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"))
+    assert(!is_hex64("short"))
+    assert(is_valid_gen_source_cwd("/data/gen/1/source"))
+    assert(is_valid_gen_source_cwd("/data/gen/42/source"))
+    assert(!is_valid_gen_source_cwd("/data/gen//source"))
+    assert(!is_valid_gen_source_cwd("/data/gen/1a/source"))
+    assert(!is_valid_gen_source_cwd("/tmp/gen/1/source"))
+}
+
+test "file store descriptor parsing and round-trip encoding" {
+    let p = parse_file_store("file:/data/store/comms.db")?
+    assert(p == "/data/store/comms.db")
+    let p2 = parse_file_store("file:/data/store/my%20db.sqlite")?
+    assert(p2 == "/data/store/my db.sqlite")
+    assert(encode_file_store("/data/store/my db.sqlite") == "file:/data/store/my%20db.sqlite")
+    assert((try parse_file_store("file:///data/store/comms.db")).is_err())
+    assert((try parse_file_store("file:/data/../etc/passwd")).is_err())
+    assert((try parse_file_store("file:/data/store/comms.db?mode=rwc")).is_err())
+    assert(is_remote_store("postgres://user:pass@host/db"))
+    assert(is_remote_store("postgresql://user:p%40ss@host:5432/my_db"))
+    assert(is_remote_store("mysql://user:pass@host/db"))
+    assert(!is_remote_store("postgres://user:pass@host/"))
+    assert(!is_remote_store("postgres://user:pass@host/a/b"))
+    assert(!is_remote_store("postgres://user:pass@host/.."))
+    assert(!is_remote_store("postgres://user:pass@host/db?ssl=true"))
+    assert(!is_remote_store("postgres://:5432/db"))
+    assert(!is_remote_store("sqlite:///tmp/x.db"))
+}
+
+test "pack_nul_blob and pack_env_blob format NUL-delimited buffers" {
+    let argv: Vec<str> = ["/usr/bin/bun", "server.js"]
+    let ab = pack_nul_blob(argv.view_of())
+    assert(ab.len() == 23)
+    assert(ab.view_of()[12] == 0)
+    assert(ab.view_of()[22] == 0)
+    let env: Vec<(str, str)> = [("A", "1"), ("BC", "23")]
+    let eb = pack_env_blob(env.view_of())
+    assert(eb.len() == 10)
+    assert(eb.view_of()[1] == 61)
+    assert(eb.view_of()[3] == 0)
+    assert(eb.view_of()[9] == 0)
+}
+
+test "remove_dir_best_effort unlinks directory symlinks without traversing target" {
+    provide { std.sys.Host, KeeperSys } {
+        let tmp = std.r#test.TempDir.with_prefix("keeper-symlink-cleanup-")?
+        let root = tmp.path()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let outside = std.path.join(root, "outside")
+        let victim = std.path.join(outside, "live.db")
+        let rehearsal = std.path.join(root, "rehearsal")
+        let escape = std.path.join(rehearsal, "escape")
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.write(victim, std.bytes.of_str("precious"))?
+        std.sys.Fs.make_dir_all(rehearsal)?
+        assert(KeeperSys.symlink_path(std.bytes.of_str(outside).view_of(), std.bytes.of_str(escape).view_of()) == 0)
+
+        remove_dir_best_effort(rehearsal)
+
+        assert(!(std.sys.Fs.exists(rehearsal)?))
+        assert(std.sys.Fs.exists(victim)?)
+        assert(std.sys.Fs.read_text(victim)? == "precious")
+    }
+}
