@@ -2,7 +2,7 @@ import { on } from "@comms/storage/dialect";
 import { lockBootWrite } from "./boot-write-lock.ts";
 import { requireOwner } from "./owner.ts";
 import { AuthError } from "./auth-error.ts";
-import { Clock, Config, Crypto, Effect, Option, Schema, type Semaphore } from "effect";
+import { Clock, Crypto, Effect, Option, Schema, type Semaphore } from "effect";
 import { SqlClient } from "effect/unstable/sql";
 import { canonicalProof, authSecrets, refuse } from "./auth-primitives.ts";
 import type { AssertionProof } from "./enrollment.ts";
@@ -21,7 +21,11 @@ const Receipt = Schema.Struct({
 	expires_at: Schema.Int,
 	binding: Schema.String,
 	proof: Schema.String,
-	result: Schema.Struct({ ...Settings.fields, event_retention: Schema.optionalKey(EventRetention) }),
+	result: Schema.Struct({
+		...Settings.fields,
+		update_policy: Schema.optionalKey(Settings.fields.update_policy),
+		event_retention: Schema.optionalKey(EventRetention),
+	}),
 });
 /** Authorization, policy, audit event and exact replay receipt have one SQL commit. */
 export const makeSettings = <E, R>(
@@ -63,12 +67,12 @@ export const makeSettings = <E, R>(
 			settings: current,
 			// The timestamp is a dispatch, not evidence that the agent completed an upgrade.
 			claimUpdate: Effect.gen(function* () {
-				const policy = yield* Config.String("CHIRP_UPDATE_POLICY").pipe(Config.withDefault("ask"));
-				if (policy !== "notify" && policy !== "ask" && policy !== "automatic") return null;
 				return yield* mutex.withPermit(
 					sql.withTransaction(
 						Effect.gen(function* () {
 							yield* lockBootWrite(sql);
+							const { update_policy: policy } = yield* current;
+							if (policy === "off") return null;
 							const row = (yield* sql`SELECT value FROM settings WHERE ${sql("key")}='update_claim'`.pipe(
 								Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ value: Schema.String })))),
 							))[0];
@@ -151,6 +155,7 @@ export const makeSettings = <E, R>(
 							const result = { ...before, ...params.patch, revision: before.revision + 1 };
 							if (!Number.isSafeInteger(result.revision)) return yield* refuse("invalid_request");
 							for (const [name, value] of [
+								["update_policy", result.update_policy],
 								["storage_policy", result.storage],
 								["public_paths", result.public_paths],
 								["settings_revision", result.revision],

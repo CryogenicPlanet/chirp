@@ -488,6 +488,9 @@ it("assigns one durable update check per day to a read/write agent only", async 
 	expect((await app.fetch(url, { method: "POST" })).status).toBe(403);
 	expect((await claim(reader)).status).toBe(403);
 	expect((await fetch(url, { headers: writer.headers })).status).toBe(405);
+	expect(await (await fetch(app.url + "/_boot/updates/policy", { headers: writer.headers })).json()).toEqual({
+		policy: "ask",
+	});
 	const responses = await Promise.all([claim(writer), claim(second), claim(writer)]);
 	expect(responses.map((r) => r.status).sort()).toEqual([200, 204, 204]);
 	expect(await responses.find((r) => r.status === 200)?.json()).toMatchObject({
@@ -504,16 +507,4 @@ it("assigns one durable update check per day to a read/write agent only", async 
 	expect(
 		(await fetch(restarted.url + "/_boot/updates/claim", { method: "POST", headers: writer.headers })).status,
 	).toBe(204);
-});
-
-it.for(["off", "notify", "automatic", "invalid"])("honours operator update policy %s", async (policy, test) => {
-	const app = await launch(test, "normal", false, { CHIRP_UPDATE_POLICY: policy });
-	const writer = await seedAgent(app.data, "writer", ["read", "write"]);
-	const response = await fetch(app.url + "/_boot/updates/claim", { method: "POST", headers: writer.headers });
-	if (policy === "off" || policy === "invalid") {
-		expect(response.status).toBe(204);
-		expect(await inspect(app.data, "SELECT value FROM settings WHERE key='update_claim'")).toEqual([]);
-	} else {
-		expect(await response.json()).toMatchObject({ policy });
-	}
 });

@@ -73,6 +73,35 @@ class UpdateTests(unittest.TestCase):
 
     @patch.dict("os.environ", CHIRP_ACCESS="test")
     @patch.object(updates, "build_opener")
+    @patch.object(updates, "verified_image", return_value="pinned")
+    @patch("subprocess.run")
+    def test_rechecks_automatic_policy(self, run, verify, opener):
+        args = (
+            "v0.8.0",
+            "--install",
+            "./apply",
+            "--expected",
+            "v1.0.0",
+            "pinned",
+            "--automatic",
+            "https://board.test",
+        )
+        opener.return_value.open.side_effect = [
+            io.BytesIO(b'{"policy":"off"}'),
+            TimeoutError(),
+            io.BytesIO(b'{"policy":"automatic"}'),
+        ]
+        with self.assertRaises(ValueError):
+            self.run_check(*args)
+        with self.assertRaises(TimeoutError):
+            self.run_check(*args)
+        run.assert_not_called()
+        self.run_check(*args)
+        run.assert_called_once()
+        self.assertNotIn("CHIRP_ACCESS", run.call_args.kwargs["env"])
+
+    @patch.dict("os.environ", CHIRP_ACCESS="test")
+    @patch.object(updates, "build_opener")
     def test_notice_reuses_key_and_body(self, opener):
         send = opener.return_value.open
         send.side_effect = [io.BytesIO(b'{"id":"m"}') for _ in range(2)]

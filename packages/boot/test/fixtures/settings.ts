@@ -51,7 +51,25 @@ const run = Effect.gen(function* () {
 			const challenge = yield* auth.startSettingsAssertion(input, owner);
 			return { id: challenge.id, response: device.assertion(challenge.options.challenge, ++counter, origin) };
 		});
-	if (scenario === "persist") {
+	if (scenario === "updates") {
+		assert.equal((yield* auth.settings).update_policy, "ask");
+		assert.equal(Schema.is(SettingsChange)({ revision: 0, patch: { update_policy: "invalid" } }), false);
+		const disable: SettingsChange = { revision: 0, patch: { update_policy: "off" } };
+		const proof = yield* proofFor(disable);
+		yield* fails(
+			auth.changeSettings({ revision: 0, patch: { update_policy: "automatic" } }, proof, session.id),
+			"challenge_invalid",
+		);
+		yield* auth.changeSettings(disable, yield* proofFor(disable), session.id);
+		assert.equal(yield* auth.claimUpdate, null);
+		for (const policy of ["notify", "automatic", "ask"] as const) {
+			const change: SettingsChange = { revision: (yield* auth.settings).revision, patch: { update_policy: policy } };
+			yield* auth.changeSettings(change, yield* proofFor(change), session.id);
+			assert.equal((yield* auth.settings).update_policy, policy);
+			assert.equal(yield* auth.claimUpdate, policy);
+			yield* sql`DELETE FROM settings WHERE key='update_claim'`;
+		}
+	} else if (scenario === "persist") {
 		const proof = yield* proofFor();
 		yield* auth.changeSettings(params, proof, session.id);
 		// Model the persisted accepted receipt emitted by the previous image, including its exact binding/result.
@@ -59,7 +77,7 @@ const run = Effect.gen(function* () {
 			...params,
 			patch: { event_retention: { http_request_days: 2, other_days: 40 }, public_paths: ["/welcome"], ...params.patch },
 		};
-		yield* sql`UPDATE settings SET value=json_set(value,'$.binding',${canonicalSettings(legacy, session.id)},'$.result.event_retention',json(${JSON.stringify(legacy.patch.event_retention)}),'$.result.public_paths',json(${JSON.stringify(legacy.patch.public_paths)})) WHERE key LIKE 'settings.receipt:%'`;
+		yield* sql`UPDATE settings SET value=json_set(json_remove(value,'$.result.update_policy'),'$.binding',${canonicalSettings(legacy, session.id)},'$.result.event_retention',json(${JSON.stringify(legacy.patch.event_retention)}),'$.result.public_paths',json(${JSON.stringify(legacy.patch.public_paths)})) WHERE key LIKE 'settings.receipt:%'`;
 		yield* sql`INSERT INTO settings(key,value) VALUES ('event_retention','historical-malformed-policy')`;
 		yield* sql`UPDATE settings SET value='["/later"]' WHERE key='public_paths'`;
 		const next = { revision: 1, patch: { storage: { backup_percent: 16, event_percent: 12, headroom_percent: 8 } } };

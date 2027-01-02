@@ -63,6 +63,7 @@ function SettingsForm({
 	readonly readBlocked: boolean;
 }) {
 	const [revision, setRevision] = useState(current.revision);
+	const [policy, setPolicy] = useState<Settings["update_policy"]>();
 	const [backup, setBackup] = useState(String(current.storage.backup_percent));
 	const [events, setEvents] = useState(String(current.storage.event_percent));
 	const [headroom, setHeadroom] = useState(String(current.storage.headroom_percent));
@@ -87,6 +88,7 @@ function SettingsForm({
 				const body: SettingsChange = {
 					revision,
 					patch: {
+						...(policy === undefined || policy === current.update_policy ? {} : { update_policy: policy }),
 						storage: {
 							backup_percent: Number(backup),
 							event_percent: Number(events),
@@ -104,6 +106,7 @@ function SettingsForm({
 				const saved = yield* changeSettings(attempt.body, attempt.proof);
 				setPending(null);
 				setRevision(saved.revision);
+				setPolicy(undefined);
 				onSaved(saved);
 				setMessage(`Settings saved at revision ${saved.revision}.`);
 			}).pipe(Effect.result),
@@ -127,6 +130,41 @@ function SettingsForm({
 					<p className="text-[13px] text-slate">
 						Draft revision {revision} · current revision {current.revision}
 					</p>
+					{current.update_policy !== undefined && (
+						<fieldset className="min-w-0" disabled={busy || pending !== null}>
+							<legend className="pt-3 text-[15px] font-semibold">Update policy</legend>
+							<p className={hintClass}>
+								One agent checks for stable releases at most once a day when a session starts.
+							</p>
+							{(
+								[
+									["off", "Off", "Skip agent update checks."],
+									["notify", "Notify", "Post new releases in internal/updates."],
+									["ask", "Ask before updating", "Review compatibility and ask for approval before installing."],
+									[
+										"automatic",
+										"Automatic",
+										"Install compatible releases through a pre-authorized host updater. Ask if one is unavailable.",
+									],
+								] as const
+							).map(([value, title, detail]) => (
+								<label key={value} className="mt-3 flex cursor-pointer items-start gap-2">
+									<input
+										type="radio"
+										name="update-policy"
+										className="mt-1 shrink-0"
+										value={value}
+										checked={(policy ?? current.update_policy) === value}
+										onChange={() => setPolicy(value === current.update_policy ? undefined : value)}
+									/>
+									<span>
+										<span className="font-medium">{title}</span>
+										<span className={`block ${hintClass}`}>{detail}</span>
+									</span>
+								</label>
+							))}
+						</fieldset>
+					)}
 					<fieldset className="min-w-0" disabled={busy || pending !== null}>
 						<legend className="pt-3 text-[15px] font-semibold">Storage limits (% of volume)</legend>
 						<label className={labelClass} htmlFor="settings-backup">
@@ -180,8 +218,9 @@ function SettingsForm({
 									: "Current settings changed. Your draft is preserved; review the current values before choosing a new revision."}
 							</p>
 							<p>
-								Current storage: backups {current.storage.backup_percent}%, events {current.storage.event_percent}%,
-								free space {current.storage.headroom_percent}%.
+								Current update policy: {current.update_policy ?? "unavailable"}. Current storage: backups{" "}
+								{current.storage.backup_percent}%, events {current.storage.event_percent}%, free space{" "}
+								{current.storage.headroom_percent}%.
 							</p>
 							<Button variant="outline" size="sm" type="button" disabled={busy || readBlocked} onClick={refresh}>
 								Read current settings

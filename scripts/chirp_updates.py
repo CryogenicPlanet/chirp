@@ -47,7 +47,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def notify(board, tag, image):
+def board_origin(board):
     origin = urlsplit(board)
     if (
         origin.scheme != "https"
@@ -58,6 +58,10 @@ def notify(board, tag, image):
         or origin.username
     ):
         raise ValueError("Expected an HTTPS board origin")
+    return board.rstrip("/")
+
+
+def notify(board, tag, image):
     body = {
         "topic": "internal/updates",
         "body": f"Chirp {tag} available. {image} (https://chirp.wiki/rss)",
@@ -68,7 +72,7 @@ def notify(board, tag, image):
         "Content-Type": "application/json",
     }
     request = Request(
-        board.rstrip("/") + "/api/messages", json.dumps(body).encode(), headers
+        board_origin(board) + "/api/messages", json.dumps(body).encode(), headers
     )
     with build_opener(NoRedirect()).open(request, timeout=10) as response:
         if not json.load(response)["id"]:
@@ -92,7 +96,20 @@ def main():
         metavar=("VERSION", "IMAGE"),
         help="require the exact version and digest-pinned image from the reviewed check",
     )
+    parser.add_argument(
+        "--automatic",
+        metavar="BOARD",
+        help="require live automatic policy for agent-driven installation",
+    )
     args = parser.parse_args()
+    if args.automatic is not None and not (args.install and args.expected):
+        parser.error("--automatic requires --install and --expected")
+    if (
+        args.notify
+        and args.automatic is not None
+        and board_origin(args.notify) != board_origin(args.automatic)
+    ):
+        parser.error("use one board origin per invocation")
     current = version(args.current)
     with urlopen("https://chirp.wiki/rss", timeout=15) as response:
         data = response.read(2_000_001)
@@ -116,6 +133,14 @@ def main():
     if args.install:
         env = os.environ.copy()
         env.pop("CHIRP_ACCESS", None)
+        if args.automatic is not None:
+            request = Request(
+                board_origin(args.automatic) + "/_boot/updates/policy",
+                headers={"Authorization": "Bearer " + os.environ["CHIRP_ACCESS"]},
+            )
+            with build_opener(NoRedirect()).open(request, timeout=10) as response:
+                if json.load(response)["policy"] != "automatic":
+                    raise ValueError("Board does not allow automatic installation")
         subprocess.run([args.install, tag, image], check=True, env=env)
 
 
