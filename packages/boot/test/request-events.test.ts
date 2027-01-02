@@ -493,9 +493,9 @@ it("assigns one durable update check per day to a read/write agent only", async 
 	});
 	const responses = await Promise.all([claim(writer), claim(second), claim(writer)]);
 	expect(responses.map((r) => r.status).sort()).toEqual([200, 204, 204]);
-	expect(await responses.find((r) => r.status === 200)?.json()).toMatchObject({
+	expect(await responses.find((r) => r.status === 200)?.json()).toEqual({
 		policy: "ask",
-		feed: "https://chirp.wiki/rss",
+		revision: null,
 	});
 	expect(await inspect(app.data, "SELECT value FROM settings WHERE key='update_claim'")).toHaveLength(1);
 	await inspect(app.data, "UPDATE settings SET value='0' WHERE key='update_claim'");

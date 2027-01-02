@@ -23,7 +23,7 @@ const routes = [
 		"post",
 		["/_boot/updates/claim"],
 		"agent-write",
-		"At session start an enrolled read/write agent can claim the board's daily stable release check. No body. Returns 204 when disabled or already claimed, otherwise {policy,revision,feed,topic,instructions}. No deployment authority.",
+		"At session start an enrolled read/write agent can claim the board's daily stable release check. No body. Returns 204 when disabled or already claimed, otherwise {policy,revision}. No deployment authority.",
 	],
 	[
 		"get",
