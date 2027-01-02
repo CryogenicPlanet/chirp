@@ -39,7 +39,13 @@ const ownTree = Effect.fn("ownership.tree")(function* (
 ): Effect.fn.Return<void, PlatformError, FileSystem.FileSystem | Path.Path> {
 	const fs = yield* FileSystem.FileSystem;
 	const path = yield* Path.Path;
-	const real = yield* fs.realPath(root);
+	// A failed install leaves links to packages that never arrived; there is nothing behind them to own.
+	const real = yield* fs.realPath(root).pipe(
+		Effect.catchIf(
+			(error) => error.reason._tag === "NotFound",
+			() => Effect.succeed(null),
+		),
+	);
 	if (real !== root) return;
 	const stat = yield* fs.stat(root);
 	if (stat.type !== "File" && stat.type !== "Directory")
