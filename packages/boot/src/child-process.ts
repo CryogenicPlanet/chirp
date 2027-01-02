@@ -38,6 +38,7 @@ export class ChildError extends Schema.TaggedError<ChildError>()("ChildError", {
 		"keeper_closure_unproven",
 		"preparation_build_failed",
 		"preparation_build_timeout",
+		"preparation_download_failed",
 		"preparation_group_closure_unproven",
 		"preparation_group_probe_failed",
 		"preparation_install_failed",

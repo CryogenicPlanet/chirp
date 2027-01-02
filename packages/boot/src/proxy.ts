@@ -5,6 +5,8 @@ import { recoveryRoute } from "./recovery-http.ts";
 import { settingsRoute } from "./settings-http.ts";
 import { recoveryManifest } from "./route-discovery.ts";
 import { buildRevision } from "./build-revision.ts";
+import { childErrorPolicy } from "./child-error-policy.ts";
+import { downloadFailure } from "./preparation-process.ts";
 import { restartRoute } from "./restart-http.ts";
 import { databaseRestoreRoute } from "./database-restore-http.ts";
 import { backupRoute } from "./backup-http.ts";
@@ -262,21 +264,31 @@ export const proxy = Effect.gen(function* () {
 						),
 					);
 				}
-				const unavailable = () =>
-					HttpServerResponse.jsonUnsafe(
+				const unavailable = () => {
+					const diagnostic = identity?.kind === "human" || identity?.scopes.includes("fs");
+					const undownloaded = diagnostic && safeState.error_code === "preparation_download_failed";
+					// Redaction can hide the details; the recorded code still decides the answer.
+					const download = undownloaded ? downloadFailure(safeState.stderr) : null;
+					return HttpServerResponse.jsonUnsafe(
 						{
-							error: {
-								code: "app_unavailable",
-								message: "The server child is unavailable.",
-								hint: "GET /_boot/status and /_boot/generations for diagnostics. Open /_boot/recovery for human source undo. GET /_boot explains local recovery.",
-								retriable: true,
-							},
-							...(identity?.kind === "human" || identity?.scopes.includes("fs")
-								? { child: safeState, last_good: lastGood }
-								: {}),
+							error: undownloaded
+								? {
+										code: "preparation_download_failed",
+										message: `Chirp could not download its packages from ${download?.host ?? "its package registry"}${download ? ` (${download.reason})` : ""}.`,
+										hint: childErrorPolicy.preparation_download_failed.hint,
+										retriable: true,
+									}
+								: {
+										code: "app_unavailable",
+										message: "The server child is unavailable.",
+										hint: "GET /_boot/status and /_boot/generations for diagnostics. Open /_boot/recovery for human source undo. GET /_boot explains local recovery.",
+										retriable: true,
+									},
+							...(diagnostic ? { child: safeState, last_good: lastGood } : {}),
 						},
 						{ status: 503 },
 					);
+				};
 				const admission = yield* grant
 					? admitGrant(child.traffic, request, identity, grantEpoch)
 					: managedIngress

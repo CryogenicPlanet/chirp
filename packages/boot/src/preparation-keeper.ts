@@ -1,7 +1,7 @@
 import { buildIdentity, prepareWorkspace, prepareBunCache } from "./linux-ownership.ts";
 import { PreparationConfiguration } from "./keeper-configuration.ts";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { Cause, Config, Console, Effect, FileSystem, Path, Redacted, Schema, Stdio, Stream } from "effect";
+import { Cause, Config, Console, Effect, Fiber, FileSystem, Path, Redacted, Schema, Stdio, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { ChildError } from "./child-process.ts";
@@ -107,10 +107,13 @@ const keeper = Effect.gen(function* () {
 			groupClosed = true;
 		}).pipe(Effect.orDie),
 	);
-	yield* child.stderr.pipe(Stream.run(stdio.stderr()), Effect.forkScoped);
+	const forwarding = yield* child.stderr.pipe(Stream.run(stdio.stderr()), Effect.forkScoped);
 	const code = yield* Effect.raceFirst(child.exitCode, stdio.stdin.pipe(Stream.runDrain, Effect.as(1)));
-	if (code !== 0)
+	if (code !== 0) {
+		// Its last output can still be in the pipe, and a descendant may hold that open, so wait briefly.
+		yield* Fiber.join(forwarding).pipe(Effect.timeout("1 second"), Effect.ignore);
 		return yield* new ChildError({ code: `preparation_${config.operation}_failed`, stderr: `Exit status ${code}` });
+	}
 }).pipe(Effect.scoped, Effect.provide(BunServices.layer));
 
 keeper.pipe(
