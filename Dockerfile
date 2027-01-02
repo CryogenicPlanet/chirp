@@ -29,7 +29,7 @@ COPY packages/protocol packages/protocol
 COPY packages/storage packages/storage
 COPY packages/server packages/server
 COPY packages/ui packages/ui
-RUN bun run build
+RUN bun run build && test -x packages/boot/dist/child-keeper
 # The commit this image is built from, written beside boot's bundle rather than set as ENV, so no runtime variable can
 # change it. Boot reports it as revision in /health, /_boot/status and /.well-known/agent.json; an unset value reads as null.
 ARG CHIRP_REVISION=""
