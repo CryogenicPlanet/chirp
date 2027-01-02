@@ -479,6 +479,7 @@ it("records boot auth and enrollment failures and app-down replies once without 
 
 it("assigns one durable update check per day to a read/write agent only", async (test) => {
 	const app = await launch(test);
+	await expect.poll(async () => (await app.state()).state).toBe("live");
 	const url = app.url + "/_boot/updates/claim";
 	const reader = await seedAgent(app.data, "reader");
 	const writer = await seedAgent(app.data, "writer", ["read", "write"]);
@@ -504,6 +505,7 @@ it("assigns one durable update check per day to a read/write agent only", async 
 	app.processHandle.kill("SIGTERM");
 	await exited;
 	const restarted = await launch(test, "normal", false, { DATA_DIR: app.data });
+	await expect.poll(async () => (await restarted.state()).state).toBe("live");
 	expect(
 		(await fetch(restarted.url + "/_boot/updates/claim", { method: "POST", headers: writer.headers })).status,
 	).toBe(204);
